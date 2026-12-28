@@ -8,6 +8,7 @@ Permission matrix (F2, F3, F8):
 """
 from __future__ import annotations
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.errors import ApiError, ErrorCodes
@@ -120,4 +121,109 @@ def update_board(
 def delete_board(db: Session, user: User, board_id: int) -> None:
     board = require_board_ownership(db, user, board_id)
     db.delete(board)
+    db.commit()
+
+
+# ---- Column services ----
+
+def create_column(db: Session, board_id: int, title: str, position: float | None = None) -> Column_:
+    """Create a column in a board. If position is None, append (prev+1)."""
+    title = title.strip()
+    # Check for duplicate title within this board
+    existing = db.scalar(
+        select(Column_).where(Column_.board_id == board_id, Column_.title == title)
+    )
+    if existing is not None:
+        raise ApiError(409, ErrorCodes.E_409_DUPLICATE_TITLE, f"column '{title}' already exists")
+
+    if position is None:
+        # Find the last column's position to append after it
+        last = db.scalar(
+            select(Column_.position).where(Column_.board_id == board_id).order_by(Column_.position.desc())
+        )
+        if last is None:
+            position = 1.0
+        else:
+            position = last + 1.0
+    elif position <= 0:
+        position = 1.0  # fallback; service contract guarantees positive
+
+    column = Column_(board_id=board_id, title=title, position=position)
+    db.add(column)
+    db.flush()
+    return column
+
+
+def rebase_columns(db: Session, board_id: int) -> list[Column_]:
+    """Rebase all columns of a board to 1.0, 2.0, 3.0, … (plan convention)."""
+    columns = db.scalars(
+        select(Column_).where(Column_.board_id == board_id).order_by(Column_.position)
+    ).all()
+    for i, col in enumerate(columns, start=1):
+        col.position = float(i)
+    db.commit()
+    return columns
+
+
+def update_column(db: Session, column: Column_, title: str | None = None, position: float | None = None) -> Column_:
+    if title is not None:
+        column.title = title.strip()
+    if position is not None:
+        column.position = position
+    db.flush()
+    return column
+
+
+def delete_column(db: Session, column: Column_) -> None:
+    db.delete(column)
+    db.commit()
+
+
+# ---- Label services ----
+
+def create_label(db: Session, board_id: int, name: str, color: str = "#888888") -> Label:
+    """Validate 7‑char hex color and create label."""
+    # Portable cross-DB check; the DB constraint (length=7) is also in the model.
+    color = color.strip()
+    if not color.startswith("#") or len(color) != 7:
+        raise ApiError(400, ErrorCodes.E_400, "color must be a 7‑character hex, e.g. #FF5733")
+    # Ensure only hex digits
+    if not all(c in "0123456789ABCDEFabcdef" for c in color[1:]):
+        raise ApiError(400, ErrorCodes.E_400, "color must be a 7‑character hex, e.g. #FF5733")
+    from app.models import Label as LabelModel
+    # Check duplicate name within board
+    existing = db.scalar(
+        select(LabelModel).where(LabelModel.board_id == board_id, LabelModel.name == name)
+    )
+    if existing is not None:
+        raise ApiError(409, ErrorCodes.E_409_DUPLICATE_LABEL, f"label '{name}' already exists")
+    label = LabelModel(board_id=board_id, name=name, color=color)
+    db.add(label)
+    db.flush()
+    return label
+
+
+def update_label(db: Session, label: Label, name: str | None = None, color: str | None = None) -> Label:
+    if name is not None:
+        # Also check for duplicate
+        from app.models import Label as LabelModel
+        other = db.scalar(
+            select(LabelModel).where(
+                LabelModel.board_id == label.board_id, LabelModel.name == name, LabelModel.id != label.id
+            )
+        )
+        if other is not None:
+            raise ApiError(409, ErrorCodes.E_409_DUPLICATE_LABEL, f"label '{name}' already exists")
+        label.name = name
+    if color is not None:
+        color = color.strip()
+        if not color.startswith("#") or len(color) != 7 or not all(c in "0123456789ABCDEFabcdef" for c in color[1:]):
+            raise ApiError(400, ErrorCodes.E_400, "color must be a 7‑character hex, e.g. #FF5733")
+        label.color = color
+    db.flush()
+    return label
+
+
+def delete_label(db: Session, label: Label) -> None:
+    db.delete(label)
     db.commit()

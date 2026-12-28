@@ -113,3 +113,85 @@ def test_owner_cannot_remove_themselves(db):
         assert False
     except ApiError as e:
         assert e.status_code == 409
+
+
+# ---- Task 4: column & label services ----
+
+def test_create_column_appends_at_next_position(db):
+    owner = _mk_user(db, "owner@example.com")
+    board = svc.create_board(db, owner, "Sprint 1")
+    # Board already has Backlog/In Progress/Done at 1.0/2.0/3.0
+    # Appending a 4th should place it at 4.0
+    col = svc.create_column(db, board.id, "Review")
+    assert col.title == "Review"
+    assert col.position == 4.0
+
+
+def test_create_column_with_explicit_position(db):
+    owner = _mk_user(db, "owner@example.com")
+    board = svc.create_board(db, owner, "Sprint 1")
+    col = svc.create_column(db, board.id, "Design", position=5.5)
+    assert col.title == "Design"
+    assert col.position == 5.5
+
+
+def test_rebase_columns(db):
+    owner = _mk_user(db, "owner@example.com")
+    board = svc.create_board(db, owner, "Sprint 1")
+    # Board already has Backlog/In Progress/Done; add columns with unique titles
+    svc.create_column(db, board.id, "Review")
+    svc.create_column(db, board.id, "Testing")
+    # Rebase should set positions to 1.0, 2.0, 3.0, 4.0
+    cols = svc.rebase_columns(db, board.id)
+    assert len(cols) == 5  # default 3 + 2 added
+    assert [c.position for c in cols] == [1.0, 2.0, 3.0, 4.0, 5.0]
+
+
+def test_create_label_valid_hex(db):
+    owner = _mk_user(db, "owner@example.com")
+    board = svc.create_board(db, owner, "Sprint 1")
+    lab = svc.create_label(db, board.id, "Critical", "#FF5733")
+    assert lab.name == "Critical"
+    assert lab.color == "#FF5733"
+
+
+def test_create_label_duplicate_name(db):
+    owner = _mk_user(db, "owner@example.com")
+    board = svc.create_board(db, owner, "Sprint 1")
+    svc.create_label(db, board.id, "Critical", "#FF5733")
+    try:
+        svc.create_label(db, board.id, "Critical", "#CCCCCC")
+        assert False, "expected ApiError"
+    except ApiError as e:
+        assert e.status_code == 409
+        assert e.code == "E_409_DUPLICATE_LABEL"
+
+
+def test_create_label_invalid_color_format(db):
+    owner = _mk_user(db, "owner@example.com")
+    board = svc.create_board(db, owner, "Sprint 1")
+    try:
+        svc.create_label(db, board.id, "Bad", "not-a-color")
+        assert False, "expected ApiError"
+    except ApiError as e:
+        assert e.status_code == 400
+        assert e.code == "E_400"
+
+
+def test_update_label(db):
+    owner = _mk_user(db, "owner@example.com")
+    board = svc.create_board(db, owner, "Sprint 1")
+    lab = svc.create_label(db, board.id, "Critical", "#FF5733")
+    updated = svc.update_label(db, lab, color="#CCCCCC")
+    assert updated.color == "#CCCCCC"
+    updated = svc.update_label(db, lab, name="Urgent")
+    assert updated.name == "Urgent"
+
+
+def test_delete_label(db):
+    owner = _mk_user(db, "owner@example.com")
+    board = svc.create_board(db, owner, "Sprint 1")
+    lab = svc.create_label(db, board.id, "Critical", "#FF5733")
+    svc.delete_label(db, lab)
+    remaining = db.query(type(lab)).filter_by(board_id=board.id).count()
+    assert remaining == 0

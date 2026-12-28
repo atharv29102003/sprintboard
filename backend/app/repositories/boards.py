@@ -1,10 +1,10 @@
-"""Board + membership queries."""
+"""Board + membership + column + label queries."""
 from __future__ import annotations
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from app.models import Board, BoardMember, Column_, User
+from app.models import Board, BoardMember, Column_, Label, User
 
 
 def get_board_with_members(db: Session, board_id: int) -> Board | None:
@@ -43,3 +43,56 @@ def get_membership(db: Session, board_id: int, user_id: int) -> BoardMember | No
 
 def get_user_by_email(db: Session, email: str) -> User | None:
     return db.scalar(select(User).where(User.email == email.lower()))
+
+
+def get_board_with_columns_and_labels(db: Session, board_id: int) -> Board | None:
+    """Load a board eager‑loading columns + their cards + all labels."""
+    return db.scalar(
+        select(Board)
+        .options(
+            selectinload(Board.columns)
+            .selectinload(Column_.cards)
+            .selectinload(Card.labels),
+            selectinload(Board.labels),
+        )
+        .where(Board.id == board_id)
+    )
+
+
+def get_columns_with_cards_and_labels(db: Session, board_id: int) -> list[Column_]:
+    """Convenient accessor: columns with their cards and labels."""
+    return db.scalars(
+        select(Column_)
+        .options(
+            selectinload(Column_.cards).selectinload(Card.labels),
+        )
+        .where(Column_.board_id == board_id)
+        .order_by(Column_.position)
+    ).all()
+
+
+def get_label(db: Session, board_id: int, label_id: int) -> Label | None:
+    return db.scalar(
+        select(Label).where(Label.board_id == board_id, Label.id == label_id)
+    )
+
+
+def create_label(db: Session, board_id: int, name: str, color: str = "#888888") -> Label:
+    label = Label(board_id=board_id, name=name, color=color)
+    db.add(label)
+    db.flush()
+    return label
+
+
+def update_label(db: Session, label: Label, name: str | None = None, color: str | None = None) -> Label:
+    if name is not None:
+        label.name = name
+    if color is not None:
+        label.color = color
+    db.flush()
+    return label
+
+
+def delete_label(db: Session, label: Label) -> None:
+    db.delete(label)
+    db.flush()
