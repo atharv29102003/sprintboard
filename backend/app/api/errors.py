@@ -58,7 +58,7 @@ _STATUS_TO_CODE = {
     status.HTTP_403_FORBIDDEN: ErrorCodes.E_403,
     status.HTTP_404_NOT_FOUND: ErrorCodes.E_404,
     status.HTTP_409_CONFLICT: ErrorCodes.E_409,
-    status.HTTP_422_UNPROCESSABLE_ENTITY: ErrorCodes.E_422,
+    status.HTTP_422_UNPROCESSABLE_CONTENT: ErrorCodes.E_422,
     status.HTTP_429_TOO_MANY_REQUESTS: ErrorCodes.E_429,
     status.HTTP_500_INTERNAL_SERVER_ERROR: ErrorCodes.E_500,
 }
@@ -74,7 +74,7 @@ class ApiError(Exception):
     def __init__(self, status_code: int, code: str | ErrorCodes, message: str, extra: dict[str, Any] | None = None):
         super().__init__(message)
         self.status_code = status_code
-        self.code = str(code) if isinstance(code, ErrorCodes) else code
+        self.code = code.value if isinstance(code, ErrorCodes) else code
         self.message = message
         self.extra = extra or {}
 
@@ -98,7 +98,8 @@ def _code_for_status(status_code: int, http_exc: StarletteHTTPException | None =
     if http_exc is not None:
         detail = http_exc.detail
         if isinstance(detail, dict) and "code" in detail:
-            return str(detail["code"])
+            code = detail["code"]
+            return code.value if isinstance(code, ErrorCodes) else str(code)
     return _STATUS_TO_CODE.get(status_code, ErrorCodes.E_500).value
 
 
@@ -120,7 +121,7 @@ def _register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(RequestValidationError)
     async def _validation_handler(_req: Request, exc: RequestValidationError) -> JSONResponse:
         return JSONResponse(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             content={
                 "detail": "validation failed",
                 "code": ErrorCodes.E_422.value,
