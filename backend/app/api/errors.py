@@ -1,0 +1,148 @@
+"""Central error-code registry and helpers.
+
+Every non-2xx response from the API has the shape::
+
+    {"detail": "<human message>", "code": "E_<STATUS>" | "E_4xx_<N>"}
+
+Codes are stable and semantic so the client can branch on them instead of
+parsing strings (Global Constraint in the plan).
+"""
+from __future__ import annotations
+
+from enum import Enum
+from typing import Any
+
+from fastapi import FastAPI, Request, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+
+class ErrorCodes(str, Enum):
+    """Stable machine-readable codes.
+
+    Naming convention: ``E_<http_status>`` for generic cases and
+    ``E_<http_status>_<NN>`` where a single status carries several
+    distinct client-side branches (e.g. 409 with different causes).
+    """
+
+    # 400 — bad request
+    E_400 = "E_400"
+    # 401 — unauthenticated / expired / invalid credentials
+    E_401 = "E_401"
+    # 403 — authenticated but not allowed
+    E_403 = "E_403"
+    # 404 — not found (also used to hide resource existence, see ADR)
+    E_404 = "E_404"
+    # 409 — conflict (duplicate email, duplicate label, already a member, ...)
+    E_409 = "E_409"
+    # 422 — validation
+    E_422 = "E_422"
+    # 429 — rate limited
+    E_429 = "E_429"
+    # 500 — unexpected
+    E_500 = "E_500"
+
+    # 409 sub-codes for client-side branching
+    E_409_EMAIL_TAKEN = "E_409_EMAIL_TAKEN"
+    E_409_ALREADY_MEMBER = "E_409_ALREADY_MEMBER"
+    E_409_DUPLICATE_TITLE = "E_409_DUPLICATE_TITLE"
+    E_409_LAST_COLUMN = "E_409_LAST_COLUMN"
+    E_409_DUPLICATE_LABEL = "E_409_DUPLICATE_LABEL"
+
+
+# Map status code -> default code when the caller doesn't pick a sub-code.
+_STATUS_TO_CODE = {
+    status.HTTP_400_BAD_REQUEST: ErrorCodes.E_400,
+    status.HTTP_401_UNAUTHORIZED: ErrorCodes.E_401,
+    status.HTTP_403_FORBIDDEN: ErrorCodes.E_403,
+    status.HTTP_404_NOT_FOUND: ErrorCodes.E_404,
+    status.HTTP_409_CONFLICT: ErrorCodes.E_409,
+    status.HTTP_422_UNPROCESSABLE_ENTITY: ErrorCodes.E_422,
+    status.HTTP_429_TOO_MANY_REQUESTS: ErrorCodes.E_429,
+    status.HTTP_500_INTERNAL_SERVER_ERROR: ErrorCodes.E_500,
+}
+
+
+class ApiError(Exception):
+    """Raise inside services; converted to the standard JSON error body.
+
+    Use sub-codes where the same HTTP status carries distinct causes:
+    ``ApiError(409, ErrorCodes.E_409_ALREADY_MEMBER, "already a member")``.
+    """
+
+    def __init__(self, status_code: int, code: str | ErrorCodes, message: str, extra: dict[str, Any] | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = str(code) if isinstance(code, ErrorCodes) else code
+        self.message = message
+        self.extra = extra or {}
+
+    @property
+    def status(self) -> int:
+        return self.status_code
+
+    def to_response(self) -> JSONResponse:
+        body: dict[str, Any] = {"detail": self.message, "code": self.code}
+        body.update(self.extra)
+        return JSONResponse(status_code=self.status_code, content=body)
+
+
+def api_error(status_code: int, code: str | ErrorCodes, message: str, extra: dict[str, Any] | None = None) -> JSONResponse:
+    """Build a standard-shaped error response without raising."""
+    return ApiError(status_code, code, message, extra).to_response()
+
+
+def _code_for_status(status_code: int, http_exc: StarletteHTTPException | None = None) -> str:
+    # If the route raised with a custom code in the detail, keep it.
+    if http_exc is not None:
+        detail = http_exc.detail
+        if isinstance(detail, dict) and "code" in detail:
+            return str(detail["code"])
+    return _STATUS_TO_CODE.get(status_code, ErrorCodes.E_500).value
+
+
+def _register_exception_handlers(app: FastAPI) -> None:
+    """Unify every error path onto the {detail, code} shape."""
+
+    @app.exception_handler(ApiError)
+    async def _api_error_handler(_req: Request, exc: ApiError) -> JSONResponse:
+        return exc.to_response()
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_exc_handler(req: Request, exc: StarletteHTTPException) -> JSONResponse:
+        code = _code_for_status(exc.status_code, exc)
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": exc.detail or "error", "code": code},
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_handler(_req: Request, exc: RequestValidationError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={
+                "detail": "validation failed",
+                "code": ErrorCodes.E_422.value,
+                "errors": exc.errors(),
+            },
+        )
+
+    @app.exception_handler(Exception)
+    async def _unhandled_handler(req: Request, exc: Exception) -> JSONResponse:
+        # Last-resort: don't leak the exception text to the client.
+        import logging
+
+        logging.getLogger("sprintboard").exception("unhandled error on %s %s", req.method, req.url.path)
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"detail": "internal server error", "code": ErrorCodes.E_500.value},
+        )
+
+
+__all__ = [
+    "ApiError",
+    "ErrorCodes",
+    "api_error",
+    "_register_exception_handlers",
+]
