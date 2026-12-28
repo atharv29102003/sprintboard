@@ -77,14 +77,6 @@ class ColumnIn(BaseModel):
     title: str = Field(min_length=1, max_length=120)
 
 
-class ColumnOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: int
-    title: str
-    position: float
-
-
 class LabelIn(BaseModel):
     name: str = Field(min_length=1, max_length=60)
     color: str = Field(default="#888888", pattern=r"^#[0-9A-Fa-f]{6}$")

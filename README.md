@@ -19,8 +19,8 @@ The project is under active development in tested milestones. Current state:
 | Backend scaffold (app factory, unified error codes, health check) | ✅ |
 | Data model + Alembic migration + fractional position math | ✅ |
 | Board & membership services with permission matrix | ✅ |
-| Column / label services | ⏳ |
-| Auth (bcrypt + JWT + rotating refresh tokens + rate limiting) | ⏳ |
+| Column / label services | ✅ |
+| Auth (bcrypt + JWT + rotating refresh tokens + rate limiting) | ✅ |
 | REST routes (auth, boards, columns, labels, cards) | ⏳ |
 | React + TypeScript frontend with dnd-kit | ⏳ |
 | E2E (Playwright) + security review + deployment docs | ⏳ |

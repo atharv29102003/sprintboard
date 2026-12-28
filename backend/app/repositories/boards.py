@@ -4,7 +4,7 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from app.models import Board, BoardMember, Column_, Label, User
+from app.models import Board, BoardMember, Card, Column_, Label, User
 
 
 def get_board_with_members(db: Session, board_id: int) -> Board | None:

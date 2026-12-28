@@ -6,11 +6,15 @@ All notable changes to this project. The format is based on
 ## [Unreleased]
 
 ### Added
+- Auth services: bcrypt password hashing (cost 12), HS256 JWT access tokens
+  (15 min TTL), SHA-256-hashed single-use rotating refresh tokens with
+  reuse detection (revoke-all on theft signal), per-IP sliding-window login
+  rate limiter (5/60s), and pydantic auth schemas.
+- Column and label services: create/rebase/update/delete with fractional
+  positions, 7-char hex label color validation, and duplicate-name checks
+  (409 machine-readable codes).
 - React + TypeScript frontend with dnd-kit drag-and-drop (planned)
 - REST routes for auth, boards, columns, labels and cards (planned)
-- Auth services: bcrypt password hashing, HS256 JWT access tokens,
-  rotating single-use refresh tokens, per-IP login rate limiting (planned)
-- Column and label services (planned)
 - Playwright end-to-end suite (planned)
 
 ### In development
