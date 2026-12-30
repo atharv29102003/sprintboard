@@ -14,3 +14,11 @@ filterwarnings = [
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+
+[tool.ruff.lint]
+
+# FastAPI requires Depends(...) in route parameter defaults (documented
+# framework pattern), so B008 treats it as an immutable call. B008 coverage
+# is preserved for all other function calls in default arguments.
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends"]
