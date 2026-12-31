@@ -209,6 +209,16 @@ Error shape: `{ "detail": str, "code": "E_XXX" }` so the client can branch on co
 - **Decision:** Vite 7, React 18, `strict: true`, TanStack Query v5 for server state, React Router 6 for the two routes (`/login|/register`, `/boards/:id`), axios for the API client with a refresh-token interceptor.
 - **Consequences:** Token refresh is transparent to components; query invalidation keeps board state consistent after mutations.
 
+### ADR-008: Fail-fast startup configuration validation (Phase 1C, commit `d4f422c`)
+- **Context:** production deployments could boot with a missing, weak, or placeholder HS256 signing key, and a misspelled `ENV` value could silently skip every production protection.
+- **Decision:** `create_app` (in `app/main.py`) runs a centralized, fail-fast validation before the app is ever served:
+  - **`ENV`:** recognized names are `development`, `test`, `prod`, `production`, classified case-insensitively with surrounding whitespace ignored. Any unrecognized value (a typo such as `prodction`) is rejected at startup in *every* mode, so a configuration typo cannot disable the production checks below.
+  - **`SECRET_KEY` (production only):** refused if unset/empty, whitespace-padded, a known placeholder (case-insensitive denylist including the value shipped in `backend/.env.example`), a single repeated character, or shorter than 32 UTF-8 bytes. The signing key is never transformed — padded keys are rejected, not stripped. Minimum length is a floor, **not** an entropy guarantee: production keys must be generated cryptographically (`secrets.token_urlsafe(64)`, command documented in `backend/.env.example`).
+  - **Token TTLs (production only):** `ACCESS_TOKEN_TTL` and `REFRESH_TOKEN_TTL` must each be positive; the 900/604800 defaults are preserved and no upper bounds were introduced.
+  - Non-production modes (`development`, `test`) skip the secret and TTL checks entirely, preserving the existing negative-TTL test-environment case used to verify expired-token rejection.
+  - Refusal messages name the offending field and rule but never echo the submitted value, and no rejection path logs the key.
+- **Consequences:** a misconfigured production boot is a loud `RuntimeError` at import/factory time instead of silently weak crypto; dev and test behavior is unchanged (verified by 116 regression tests in `backend/tests/test_config_validation.py`; full suite 217). Known limitation: length + structure checks do not guarantee entropy — generating a random key remains the operator's responsibility; a development-mode warning for weak keys is deferred.
+
 ## Risks & Mitigations
 
 | Risk | Mitigation |

@@ -66,6 +66,39 @@ All notable changes to this project. The format is based on
     markers are absent from captured log messages within
     tested scenarios. Full backend suite passed all
     101 tests. Ruff and git diff --check passed.
+- Phase 1C configuration hardening (2026-12-31, commit `d4f422c`):
+  - **Production `SECRET_KEY` startup validation:** the app factory now
+    refuses to start in production mode when the key is unset, empty,
+    whitespace-padded, a known placeholder (case-insensitive denylist
+    including the shipped `backend/.env.example` value), a single repeated
+    character, or shorter than 32 UTF-8 bytes. Error messages name the
+    offending field but never echo the submitted value, and reference key
+    generation via `backend/.env.example` only (the stale
+    `docs/SECURITY.md` reference is removed). Minimum length does not
+    guarantee cryptographic entropy: production keys must be generated
+    with the documented `secrets.token_urlsafe(64)` command. The signing
+    key is never transformed (whitespace-padded keys are rejected, not
+    stripped).
+  - **ENV classification hardening:** recognized environment names
+    (`development`, `test`, `prod`, `production`) are classified
+    case-insensitively with surrounding whitespace ignored;
+    unrecognized values (configuration typos) are rejected at startup in
+    every mode, so a typo cannot silently disable the production
+    protections.
+  - **Positive TTLs in production:** `ACCESS_TOKEN_TTL` and
+    `REFRESH_TOKEN_TTL` must each be > 0; the 900/604800 defaults are
+    preserved and no upper bounds are introduced.
+  - **Development/test compatibility preserved:** non-production modes
+    skip the secret and TTL checks (including the existing negative-TTL
+    test-environment case in `test_passwords.py`).
+  - 116 regression tests in `tests/test_config_validation.py`
+    (weak-key, ENV, and TTL rejection; valid-key acceptance without
+    key transformation; secret-leakage and log-capture checks). Full
+    backend suite: 217 passed (101 existing + 116 new). Ruff and
+    `git diff --check` clean on the changed files.
+  - Remaining limitation: the production check enforces minimum length,
+    structure and a placeholder denylist, but not entropy — a
+    development-mode warning for weak or placeholder keys is deferred.
 - React + TypeScript frontend with dnd-kit drag-and-drop (planned)
 - Card REST routes (planned, Task 7)
 - Playwright end-to-end suite (planned)

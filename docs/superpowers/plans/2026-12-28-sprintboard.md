@@ -8,9 +8,9 @@
 
 **Tech Stack:** Python 3.15 / FastAPI / SQLAlchemy 2.0 / Alembic / SQLite (dev) · React 18 / Vite / TypeScript strict / TanStack Query 5 / @dnd-kit · pytest / Vitest+RTL / Playwright
 
-**Spec:** `docs/architecture.md` (all requirements F1–F8, N1–N8, ADRs 001–007 live there)
+**Spec:** `docs/architecture.md` (all requirements F1–F8, N1–N8, ADRs 001–008 live there)
 
-## Completion Status (as of 2026-12-31, HEAD `aa69719`)
+## Completion Status (as of 2026-12-31, HEAD `d4f422c`)
 
 - **Task 1 — completed** (commit `28cb799`).
 - **Task 2 — completed** (commit `2bd5f19`).
@@ -26,11 +26,14 @@
   maintained per step; the status above is authoritative.
 - Post-implementation audit phases from the 2026-12-30 security review:
   Phase 1A (refresh-token rejection policy) and Phase 1B (safe
-  validation errors, 72-byte password limit) completed and committed;
-  Phase 1C (SECRET_KEY/JWT configuration validation), Phase 1D
-  (registration concurrency and email normalization), and Phase 1E
-  (rate-limiter hardening) remain pending and must finish before Task 7
-  begins.
+  validation errors, 72-byte password limit) completed and committed
+  with Task 6; **Phase 1C (SECRET_KEY / ENV / token-TTL startup
+  validation) completed in commit `d4f422c`** (2026-12-31: production
+  `SECRET_KEY` minimum-length / placeholder / structure checks,
+  unrecognized-ENV rejection, positive production TTLs; see
+  architecture.md ADR-008). Phase 1D (registration concurrency and
+  email normalization) and Phase 1E (rate-limiter hardening) remain
+  pending and must finish before Task 7 begins.
 
 ## Global Constraints
 

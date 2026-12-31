@@ -1,17 +1,24 @@
 # SprintBoard Progress
 
 ## Current Development Status
-- **Milestone**: Tasks 1–6 completed and committed. Task 6 routes plus the
-  Phase 1A/1B audit work are in commit `aa69719`
-  (`feat(api): implement Task 6 routes and harden authentication`, 2026-12-31).
+- **Milestone**: Tasks 1–6 and backend audit Phases 1A, 1B and 1C
+  completed. Task 6 routes plus the Phase 1A/1B audit work are in commit
+  `aa69719` (`feat(api): implement Task 6 routes and harden
+  authentication`, 2026-12-31); Phase 1C (configuration startup
+  hardening) is in commit `d4f422c` (2026-12-31).
 - **Master backend audit**: Phase 1A (refresh-token rejection policy) and
   Phase 1B (safe validation errors and 72-byte password limit) complete,
-  committed with Task 6 (`aa69719`). Phases 1C, 1D and 1E remain pending.
-- **Backend verification** (2026-12-31)
-  - 101 tests passed, zero failures.
+  committed with Task 6 (`aa69719`). Phase 1C (SECRET_KEY/JWT
+  configuration validation) complete in `d4f422c`. Phases 1D and 1E
+  remain pending.
+- **Backend verification** (2026-12-31, after `d4f422c`)
+  - 217 tests passed, zero failures (101 at the `aa69719` baseline plus
+    116 new configuration-validation tests in
+    `tests/test_config_validation.py`).
   - Ruff reported zero violations.
   - Integration tests use isolated SQLite databases.
-  - Task 6 implementation committed in `aa69719`.
+  - Task 6 implementation committed in `aa69719`; Phase 1C committed in
+    `d4f422c`.
 - **Master backend audit, Phase 1A (refresh-token rejection policy) — COMPLETE**
   (2026-12-29): `RefreshService.rotate` now classifies rejected presentations
   instead of mass-revoking on any `rowcount == 0`:
@@ -29,6 +36,38 @@
     superseding note), plans file (superseding notes, history preserved),
     CHANGELOG. Verification: 27/27 targeted, 2/2 concurrency re-run,
     73/73 full suite, Ruff clean, `git diff --check` clean (exit 0 each).
+- **Master backend audit, Phase 1C (configuration startup hardening) —
+  COMPLETE (2026-12-31, commit `d4f422c`):**
+  - **Centralized startup validation** (`app.main`
+    `_validate_startup_configuration`, run by `create_app` before the app
+    is served): in production mode a `SECRET_KEY` that is unset, empty,
+    whitespace-padded, a known placeholder (case-insensitive denylist
+    including the `backend/.env.example` value and the public test-fixture
+    key), a single repeated character, or shorter than 32 UTF-8 bytes is
+    refused with a `RuntimeError` that names the offending field but never
+    echoes the submitted value. Rejection messages reference key
+    generation via `backend/.env.example` only; the stale
+    `docs/SECURITY.md` reference was removed.
+  - The 32-byte minimum is a floor, not an entropy guarantee: minimum
+    length does not guarantee cryptographic entropy, so production keys
+    must be generated cryptographically (command in
+    `backend/.env.example`). The signing key is never transformed —
+    whitespace-padded keys are rejected, not stripped.
+  - **ENV hardening** (`app.config`): a recognized set
+    (`development`, `test`, `prod`, `production`); classification is
+    case-insensitive with surrounding whitespace ignored
+    (`strip().lower()`). Unrecognized ENV values (typos such as
+    `prodction`, `staging`, `dev`) are rejected at startup in *every*
+    mode, so a configuration typo cannot silently disable the production
+    protections.
+  - **Positive-TTL rule (production only):** `ACCESS_TOKEN_TTL` and
+    `REFRESH_TOKEN_TTL` must each be > 0; defaults 900/604800 are
+    preserved and no upper bounds were introduced.
+  - Development/test compatibility preserved: non-production modes skip
+    the secret and TTL checks, including the existing negative-TTL
+    test-environment case in `test_passwords.py`.
+  - 116 new regression tests in `tests/test_config_validation.py`
+    (test-first: 76 failed against the pre-implementation code).
 - **Master backend audit, Phase 1B (safe 422 validation errors + 72-byte
   password limit) — COMPLETE (2026-12-30):**
   - **1B.1 Safe validation errors** (`app/api/errors.py`): the 422
@@ -135,10 +174,14 @@
 
 ## Test Results
 
-### Current verified baseline (2026-12-31, commit `aa69719`)
-- **Full backend suite (verified run, 2026-12-31): 101 passed,
-  0 failed, EXIT=0** — 1 pre-existing `StarletteDeprecationWarning`
-  (third-party fastapi/testclient import).
+### Current verified baseline (2026-12-31, commit `d4f422c`)
+- **Full backend suite (verified run, 2026-12-31): 217 passed,
+  0 failed, EXIT=0** — 101 at the `aa69719` baseline plus 116 new
+  configuration-validation tests in test_config_validation.py.
+  1 pre-existing `StarletteDeprecationWarning` (third-party
+  fastapi/testclient import).
+- **Previous baseline (2026-12-31, commit `aa69719`): 101 passed,
+  0 failed, EXIT=0** — preserved below with its per-file counts.
 - **Targeted 4-file regression run (2026-12-30): 63 passed, EXIT=0**
   (test_validation_errors.py, test_auth_service.py, test_auth_routes.py,
   test_passwords.py).
@@ -157,6 +200,9 @@
 - test_positions.py: 9
 - test_validation_errors.py: 17
 
+### Phase 1C addition (commit `d4f422c`)
+- test_config_validation.py: 116 (raises the suite total from 101 to 217)
+
 ### Historical baselines (preserved)
 - **Phase 1A (2026-12-29): 73 passed** full suite. Per-file counts at
   that time: test_auth_service.py 17, test_passwords.py 8, no
@@ -173,12 +219,18 @@
   - Phase 1A — Refresh-token rejection policy: **COMPLETE**.
   - Phase 1B — Safe validation errors and bcrypt
     password security: **COMPLETE**.
-  - Phase 1C — SECRET_KEY/JWT configuration validation: **PENDING**.
+  - Phase 1C — SECRET_KEY/JWT configuration validation: **COMPLETE**
+    (commit `d4f422c`).
   - Phase 1D — Registration concurrency and email
     normalization: **PENDING**.
   - Phase 1E — Rate-limiter hardening: **PENDING**.
-- Verify remaining security and database integrity findings.
-- Begin Task 7 (Card REST routes) after the audit phases complete.
+- Remaining known limitation (documented in `d4f422c`): the production
+  `SECRET_KEY` check enforces minimum length, structure and a placeholder
+  denylist, but length alone does not guarantee cryptographic entropy;
+  production keys must be generated with the documented
+  `secrets.token_urlsafe(64)` command. A development-mode warning for
+  weak or placeholder keys is deferred (out of Phase 1C scope).
+- Begin Task 7 (Card REST routes) after Phases 1D and 1E complete.
 
 ## Future roadmap (implementation plan Tasks 7–12 and CI)
 Defined in `docs/superpowers/plans/2026-12-28-sprintboard.md`; all pending:
