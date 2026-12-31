@@ -99,6 +99,47 @@ All notable changes to this project. The format is based on
   - Remaining limitation: the production check enforces minimum length,
     structure and a placeholder denylist, but not entropy — a
     development-mode warning for weak or placeholder keys is deferred.
+- Phase 1D registration concurrency and email normalization
+  (2027-01-01, commit `258203d`):
+  - **Concurrent registration is safe:** `register`'s `db.commit()` is
+    guarded so the `users.email` unique index is the authoritative check
+    against the check-then-insert race. A strictly classified
+    duplicate-email `IntegrityError` rolls back and returns the existing
+    409 `E_409_EMAIL_TAKEN`; every other `SQLAlchemyError` (e.g.
+    `OperationalError`) rolls back and re-raises unchanged, keeping the
+    session usable.
+  - **Strict duplicate-email classification** (driver-structured
+    diagnostics only, no message-text parsing): SQLite matches the exact
+    verified driver signature (`SQLITE_CONSTRAINT_UNIQUE`, code 2067,
+    message exactly `UNIQUE constraint failed: users.email`);
+    PostgreSQL requires `SQLSTATE 23505` **and**
+    `diag.constraint_name == "ix_users_email"` with no top-level
+    fallback. Composite UNIQUE violations containing `users.email` and
+    top-level `constraint_name` attributes are NOT classified as
+    duplicates.
+  - **Centralized email normalization:** new `app/email_utils.py`
+    (`normalize_email` = `strip().lower()`, no provider aliasing, no
+    `app.*` imports) is used by `register`, `verify_credentials` and
+    `boards.get_user_by_email`, replacing ad-hoc `.lower().strip()`
+    calls; case/whitespace variants of an email now resolve to one
+    identity on register, login and member invite.
+  - **14 new regression tests** (deterministic two-thread duplicate
+    registration verified on three independent runs, classification
+    cases, rollback/re-raise cases, case-variant routes, generic-500 log
+    inspection). Full backend suite: **231 passed** (217 existing + 14
+    new). Pre-existing formatting drift preserved; Ruff lint clean on
+    the six changed files.
+  - **PostgreSQL coverage is synthetic unit tests only** — no PG driver
+    is installed, so PostgreSQL duplicate-email behavior remains
+    unverified against a real database.
+  - **Outstanding security finding (pre-deployment requirement, NOT
+    completed in Phase 1D):** the generic-500 handler in
+    `app/api/errors.py` logs unhandled exceptions with a formatted
+    traceback whose SQLAlchemy `[parameters: ...]` line exposes the
+    request's email, display name and bcrypt password hash to the log
+    (response body stays clean; raw password and database URL are not
+    exposed). Remediation (log redaction) was out of the Phase 1D
+    authorized file set and must be addressed before deployment.
 - React + TypeScript frontend with dnd-kit drag-and-drop (planned)
 - Card REST routes (planned, Task 7)
 - Playwright end-to-end suite (planned)

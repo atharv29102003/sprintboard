@@ -155,6 +155,18 @@ Error shape: `{ "detail": str, "code": "E_XXX" }` so the client can branch on co
   limit lock contention. The ORM layer is designed for PostgreSQL
   compatibility. PostgreSQL behavior has not yet been verified by the
   test suite.
+- Registration (`services/auth.py:register`, Phase 1D, commit `258203d`):
+  the sequential email lookup catches the common duplicate case, but the
+  `users.email` unique index is the authoritative guard against the
+  concurrent check-then-insert race. `register` wraps `db.commit()`:
+  a strictly classified duplicate-email `IntegrityError` is rolled back
+  and converted to the existing 409 `E_409_EMAIL_TAKEN`; every other
+  `SQLAlchemyError` (e.g. `OperationalError`) is rolled back and
+  re-raised unchanged so the session stays usable and no failure is
+  misreported as a duplicate. Classification (ADR-009) uses
+  driver-structured diagnostics only — never error-message text — so
+  unrelated `IntegrityError`s (NOT NULL, trigger aborts, composite
+  UNIQUE) are never converted.
 
 ## Key Decisions (ADR summary)
 
@@ -219,6 +231,18 @@ Error shape: `{ "detail": str, "code": "E_XXX" }` so the client can branch on co
   - Refusal messages name the offending field and rule but never echo the submitted value, and no rejection path logs the key.
 - **Consequences:** a misconfigured production boot is a loud `RuntimeError` at import/factory time instead of silently weak crypto; dev and test behavior is unchanged (verified by 116 regression tests in `backend/tests/test_config_validation.py`; full suite 217). Known limitation: length + structure checks do not guarantee entropy — generating a random key remains the operator's responsibility; a development-mode warning for weak keys is deferred.
 
+### ADR-009: Strict duplicate-email classification and centralized email normalization (Phase 1D, commit `258203d`)
+- **Context:** the registration lookup-then-insert pattern has a TOCTOU race: two simultaneous registrations of the same email can both pass the sequential lookup before either insert. Only the `users.email` unique index is the authoritative guard, but converting a commit failure to a 409 requires classifying the `IntegrityError` without ever misclassifying unrelated failures (lock errors, NOT NULL, trigger aborts, composite UNIQUE) as duplicates.
+- **Decision:**
+  - `register` wraps `db.commit()`: a classified duplicate-email `IntegrityError` → `db.rollback()` + existing 409 `E_409_EMAIL_TAKEN` (`from None`, no exception chaining leak); any other `SQLAlchemyError` → `db.rollback()` + re-raise unchanged.
+  - Classification (`_is_duplicate_email_error`) is driven **only** by structured driver diagnostics, never by error-message text:
+    - **SQLite:** exact match on the verified in-memory driver signature — `sqlite_errorname == "SQLITE_CONSTRAINT_UNIQUE"`, `sqlite_errorcode == 2067`, and message exactly `"UNIQUE constraint failed: users.email"`. No substring matching, so a composite UNIQUE violation that merely *contains* `users.email` classifies False; manually constructed `sqlite3` errors (no driver attributes) classify False.
+    - **PostgreSQL:** `SQLSTATE 23505` **and** `diag.constraint_name == "ix_users_email"` (psycopg2 `pgcode` / psycopg3 `sqlstate` / libpq `diag` read in that order). A top-level `constraint_name` attribute with no `diag` is **not** consulted — no fallback.
+  - Email identity is centralized as `normalize_email` = `strip().lower()` in a new pure module `app/email_utils.py` (zero `app.*` imports, so both service and repository layers share it without an import cycle). No provider aliasing (Gmail dot/plus collapsing) and no Unicode case folding — behavior unchanged, just de-duplicated across `register`, `verify_credentials` and `boards.get_user_by_email`.
+- **Alternatives:** `ON CONFLICT DO NOTHING`/`ON DUPLICATE KEY` DDL (rejected: vendor-specific, breaks the SQLite/Postgres portability rule); classifying by substring on `"users.email"` in the message (rejected: composite UNIQUE and trigger aborts would false-positive); a repository→service import for normalization (rejected: `email_utils` keeps the layering rule intact).
+- **Consequences:** the check-then-insert race is closed at the authoritative layer; all False classifications leave the error to the generic 500 path, which is strictly safer than a wrong 409. PostgreSQL classification is covered by **synthetic unit tests only** (no PG driver in the repo, per ADR-002's portability stance) — real-PostgreSQL behavior remains unverified. The duplicate-email path is pinned by a deterministic barrier-based concurrency test (two threads, both pass the lookup, exactly one 201 / one 409) verified on three independent runs; full suite 231.
+- **Known open item (out of Phase 1D scope):** the generic-500 unhandled-exception handler (`app/api/errors.py`) logs the formatted traceback, whose SQLAlchemy `[parameters: ...]` line embeds the failed INSERT's bind values — email, display name and bcrypt password hash reach the log. Response body stays clean; raw password and database URL do not appear. Log redaction there is a **high-priority pre-deployment requirement**, tracked separately from Phase 1D.
+
 ## Risks & Mitigations
 
 | Risk | Mitigation |
@@ -229,6 +253,7 @@ Error shape: `{ "detail": str, "code": "E_XXX" }` so the client can branch on co
 | Cross-user data leakage via direct card/column URLs | Every resource handler re-checks board membership in the service layer, not just the route decorator; covered by integration tests |
 | Python 3.15 + C-extension compatibility | Pin `bcrypt` (pure-Wheel available), avoid `uvloop`/`uvicorn` C-edge cases: uvicorn workers run on asyncio, fine; pin tested versions in `requirements.txt` |
 | Credential stuffing on `/auth/login` | In-memory per-IP sliding window: 5 req/60s, 429 on breach (unit-tested, documented as dev-grade; swap for redis later) |
+| **OPEN** sensitive values in the 500 log path | The generic-500 handler logs the full traceback; SQLAlchemy's `[parameters: ...]` line embeds the failed INSERT's bind values (email, display name, bcrypt hash) in the log (confirmed in the Phase 1D log inspection; response body unaffected). **Pre-deployment requirement: redact SQLAlchemy bind-parameter sections from the `sprintboard` logger** (a `logging.Filter` on the logger is the proposed narrow fix). Not completed in Phase 1D — `app/api/errors.py` was outside that phase's authorized file set. |
 
 ## Testing Strategy
 

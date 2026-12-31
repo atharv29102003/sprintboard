@@ -8,9 +8,9 @@
 
 **Tech Stack:** Python 3.15 / FastAPI / SQLAlchemy 2.0 / Alembic / SQLite (dev) · React 18 / Vite / TypeScript strict / TanStack Query 5 / @dnd-kit · pytest / Vitest+RTL / Playwright
 
-**Spec:** `docs/architecture.md` (all requirements F1–F8, N1–N8, ADRs 001–008 live there)
+**Spec:** `docs/architecture.md` (all requirements F1–F8, N1–N8, ADRs 001–009 live there)
 
-## Completion Status (as of 2026-12-31, HEAD `d4f422c`)
+## Completion Status (as of 2027-01-01, HEAD `258203d`)
 
 - **Task 1 — completed** (commit `28cb799`).
 - **Task 2 — completed** (commit `2bd5f19`).
@@ -31,9 +31,21 @@
   validation) completed in commit `d4f422c`** (2026-12-31: production
   `SECRET_KEY` minimum-length / placeholder / structure checks,
   unrecognized-ENV rejection, positive production TTLs; see
-  architecture.md ADR-008). Phase 1D (registration concurrency and
-  email normalization) and Phase 1E (rate-limiter hardening) remain
+  architecture.md ADR-008). **Phase 1D (registration concurrency and
+  email normalization) completed in commit `258203d`** (2027-01-01:
+  `register` commit-guarded so the `users.email` unique index closes
+  the check-then-insert race, strict duplicate-email `IntegrityError`
+  classification via driver-structured diagnostics only, centralized
+  `strip().lower()` email normalization in `app/email_utils.py`; see
+  architecture.md ADR-009). Phase 1E (rate-limiter hardening) remains
   pending and must finish before Task 7 begins.
+- **Outstanding security finding from the Phase 1D log inspection
+  (2027-01-01, recorded in architecture.md Risks and PROGRESS.md):**
+  the generic-500 handler in `app/api/errors.py` logs unhandled
+  exception tracebacks whose SQLAlchemy `[parameters: ...]` line
+  exposes the failed INSERT's email, display name and bcrypt password
+  hash to the log (response body unaffected). Remediation is a
+  high-priority pre-deployment requirement, not part of Phase 1D.
 
 ## Global Constraints
 

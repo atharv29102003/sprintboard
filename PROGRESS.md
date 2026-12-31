@@ -1,24 +1,28 @@
 # SprintBoard Progress
 
 ## Current Development Status
-- **Milestone**: Tasks 1–6 and backend audit Phases 1A, 1B and 1C
+- **Milestone**: Tasks 1–6 and backend audit Phases 1A, 1B, 1C and 1D
   completed. Task 6 routes plus the Phase 1A/1B audit work are in commit
   `aa69719` (`feat(api): implement Task 6 routes and harden
   authentication`, 2026-12-31); Phase 1C (configuration startup
-  hardening) is in commit `d4f422c` (2026-12-31).
+  hardening) is in commit `d4f422c` (2026-12-31); Phase 1D
+  (registration concurrency + email normalization) is in commit
+  `258203d` (2027-01-01).
 - **Master backend audit**: Phase 1A (refresh-token rejection policy) and
   Phase 1B (safe validation errors and 72-byte password limit) complete,
   committed with Task 6 (`aa69719`). Phase 1C (SECRET_KEY/JWT
-  configuration validation) complete in `d4f422c`. Phases 1D and 1E
-  remain pending.
-- **Backend verification** (2026-12-31, after `d4f422c`)
-  - 217 tests passed, zero failures (101 at the `aa69719` baseline plus
-    116 new configuration-validation tests in
-    `tests/test_config_validation.py`).
-  - Ruff reported zero violations.
+  configuration validation) complete in `d4f422c`. Phase 1D
+  (registration concurrency and email normalization) complete in
+  `258203d`. Phase 1E (rate-limiter hardening) remains pending.
+- **Backend verification** (2027-01-01, after `258203d`)
+  - 231 tests passed, zero failures (217 at the `d4f422c` baseline plus
+    14 new Phase 1D tests across `tests/test_auth_service.py`,
+    `tests/test_auth_routes.py` and `tests/test_board_routes.py`).
+  - Ruff lint reported zero violations on the six changed files;
+    pre-existing formatting drift was preserved (no `ruff format` run).
   - Integration tests use isolated SQLite databases.
   - Task 6 implementation committed in `aa69719`; Phase 1C committed in
-    `d4f422c`.
+    `d4f422c`; Phase 1D committed in `258203d`.
 - **Master backend audit, Phase 1A (refresh-token rejection policy) — COMPLETE**
   (2026-12-29): `RefreshService.rotate` now classifies rejected presentations
   instead of mass-revoking on any `rowcount == 0`:
@@ -68,6 +72,57 @@
     test-environment case in `test_passwords.py`.
   - 116 new regression tests in `tests/test_config_validation.py`
     (test-first: 76 failed against the pre-implementation code).
+- **Master backend audit, Phase 1D (registration concurrency and email
+  normalization) — COMPLETE (2027-01-01, commit `258203d`):**
+  - **Centralized email normalization** (new `app/email_utils.py`,
+    `normalize_email` = `strip().lower()`, no `app.*` imports so both
+    service and repository layers share one definition): applied in
+    `register`, `verify_credentials` and
+    `boards.get_user_by_email` (replacing ad-hoc `.lower().strip()`
+    calls). No provider aliasing, no Unicode case folding.
+  - **Concurrent registration made safe** (`app/services/auth.py`
+    `register`): the sequential lookup catches the common case; the
+    `users.email` unique index is the authoritative guard against the
+    check-then-insert race. `db.commit()` is now wrapped: a verified
+    duplicate-email `IntegrityError` → rollback + existing 409
+    `E_409_EMAIL_TAKEN` (`from None`); every other `SQLAlchemyError` →
+    rollback + re-raise unchanged (the session stays usable).
+  - **Strict duplicate-email classification**
+    (`_is_duplicate_email_error`, structured diagnostics only, no
+    message-text parsing): SQLite = exact verified driver signature
+    (`sqlite_errorname` `SQLITE_CONSTRAINT_UNIQUE`, code 2067, message
+    exactly `UNIQUE constraint failed: users.email` — no substring
+    matching, so composite UNIQUE violations merely containing
+    `users.email` classify False); PostgreSQL (SYNTHETIC unit-test
+    coverage only — no PG driver installed, actual PG behavior
+    unverified) = SQLSTATE 23505 AND `diag.constraint_name`
+    `ix_users_email`, with NO top-level `constraint_name` fallback.
+  - 14 new regression tests: deterministic barrier-based concurrency
+    test (two simultaneous duplicate registrations → exactly one 201,
+    one 409; verified on three independent runs), classification
+    cases (SQLite/PG synthetic drivers, composite-UNIQUE containment,
+    top-level-constraint-name rejection, unrelated-IntegrityError
+    re-raise + rollback, `OperationalError` re-raise + rollback),
+    case-variant register/login/invite routes, and a generic-500
+    unexpected-exception log-inspection test.
+  - **Verification (exact):** concurrency test 3/3 independent runs
+    passed; controlled full suite **231 passed, 1 warning, EXIT=0**
+    (1 warning = pre-existing `StarletteDeprecationWarning`);
+    `ruff check` on the six authorized files EXIT=0; `git diff
+    --check` EXIT=0.
+- **Outstanding security finding (Phase 1D log inspection, 2027-01-01):**
+  the generic-500 path in `app/api/errors.py` `_unhandled_handler` logs
+  the full unhandled exception via `logging.exception`; the formatted
+  traceback embeds SQLAlchemy's `[parameters: ...]` bind line, so the
+  **email, display name and bcrypt password hash of the failed INSERT
+  reach the log** (raw password and database URL do not; the HTTP
+  response body stays clean). Confirmed empirically with an isolated
+  test database + synthetic trigger. `app/api/errors.py` is outside the
+  Phase 1D authorized files, so this is recorded, not fixed: a narrow
+  log-redaction change (e.g. a `logging.Filter` on the `sprintboard`
+  logger stripping SQLAlchemy `[parameters: ...]` sections) is the
+  proposed remediation — **high-priority, pre-deployment requirement,
+  not completed in Phase 1D**.
 - **Master backend audit, Phase 1B (safe 422 validation errors + 72-byte
   password limit) — COMPLETE (2026-12-30):**
   - **1B.1 Safe validation errors** (`app/api/errors.py`): the 422
@@ -174,7 +229,19 @@
 
 ## Test Results
 
-### Current verified baseline (2026-12-31, commit `d4f422c`)
+### Current verified baseline (2027-01-01, commit `258203d`)
+- **Full backend suite (verified run, 2027-01-01): 231 passed,
+  0 failed, EXIT=0** — 217 at the `d4f422c` baseline plus 14 new
+  Phase 1D tests (concurrency, duplicate-email classification, email
+  normalization, and generic-500 log inspection across
+  test_auth_service.py, test_auth_routes.py, test_board_routes.py).
+  1 pre-existing `StarletteDeprecationWarning` (third-party
+  fastapi/testclient import).
+- **Concurrency re-run (verified, 2027-01-01): the deterministic
+  registration concurrency test passed on three independent runs
+  against three isolated temp-file databases.**
+
+### Previous verified baseline (2026-12-31, commit `d4f422c`)
 - **Full backend suite (verified run, 2026-12-31): 217 passed,
   0 failed, EXIT=0** — 101 at the `aa69719` baseline plus 116 new
   configuration-validation tests in test_config_validation.py.
@@ -203,6 +270,17 @@
 ### Phase 1C addition (commit `d4f422c`)
 - test_config_validation.py: 116 (raises the suite total from 101 to 217)
 
+### Phase 1D addition (commit `258203d`)
+- 14 new tests: test_auth_service.py +10 (concurrent duplicate
+  registration; SQLite/PG synthetic driver classification incl.
+  composite-UNIQUE containment, top-level-constraint-name rejection and
+  manually-constructed sqlite3 errors; unrelated-IntegrityError re-raise
+  + rollback; OperationalError re-raise + rollback; case-variant
+  register/login; `normalize_email` cases), test_auth_routes.py +3
+  (case-variant register 409, case-variant login, generic-500
+  unexpected-IntegrityError log inspection), test_board_routes.py +1
+  (case-variant member invite). Raises the suite total from 217 to 231.
+
 ### Historical baselines (preserved)
 - **Phase 1A (2026-12-29): 73 passed** full suite. Per-file counts at
   that time: test_auth_service.py 17, test_passwords.py 8, no
@@ -222,15 +300,40 @@
   - Phase 1C — SECRET_KEY/JWT configuration validation: **COMPLETE**
     (commit `d4f422c`).
   - Phase 1D — Registration concurrency and email
-    normalization: **PENDING**.
+    normalization: **COMPLETE** (commit `258203d`, 2027-01-01).
   - Phase 1E — Rate-limiter hardening: **PENDING**.
+- **Outstanding security finding (Phase 1D log inspection, 2027-01-01):**
+  the generic-500 unhandled-exception handler in `app/api/errors.py`
+  logs a formatted traceback that embeds SQLAlchemy's `[parameters: ...]`
+  bind line, exposing the email, display name and bcrypt password hash of
+  a failed INSERT to the log. Raw password and database URL are not
+  exposed, and the HTTP body stays clean. Remediation (log redaction in
+  `app/api/errors.py`) is a **high-priority pre-deployment requirement,
+  NOT completed in Phase 1D** — it was out of the Phase 1D authorized
+  file set and is tracked here as an open item.
+- Phase 1D (commit `258203d`): the `users.email` unique index is the
+  authoritative guard against the concurrent check-then-insert race; the
+  service converts ONLY a strictly-classified duplicate-email
+  `IntegrityError` to the existing 409 and re-raises every other
+  `SQLAlchemyError` (with rollback). Classification uses driver-structured
+  diagnostics only — exact SQLite signature, PostgreSQL
+  `SQLSTATE 23505` + `diag.constraint_name` — never message-text
+  parsing, so composite UNIQUE violations and top-level
+  `constraint_name` attributes are NOT treated as duplicates. Email
+  identity is centralized as `strip().lower()` in `app/email_utils.py`
+  (no provider aliasing), shared by service and repository layers.
+  PostgreSQL duplicate-email behavior is covered by synthetic
+  unit tests only (no PG driver in the repo), so it remains unverified
+  against a real database. Pre-existing formatting drift was preserved
+  (no `ruff format` applied).
 - Remaining known limitation (documented in `d4f422c`): the production
   `SECRET_KEY` check enforces minimum length, structure and a placeholder
   denylist, but length alone does not guarantee cryptographic entropy;
   production keys must be generated with the documented
   `secrets.token_urlsafe(64)` command. A development-mode warning for
   weak or placeholder keys is deferred (out of Phase 1C scope).
-- Begin Task 7 (Card REST routes) after Phases 1D and 1E complete.
+- Phase 1D is complete; begin Task 7 (Card REST routes) after
+  Phase 1E completes.
 
 ## Future roadmap (implementation plan Tasks 7–12 and CI)
 Defined in `docs/superpowers/plans/2026-12-28-sprintboard.md`; all pending:
