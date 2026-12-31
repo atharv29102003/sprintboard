@@ -98,13 +98,63 @@ classDiagram
 | DELETE | `/boards/{id}/members/{user_id}` | owner only |
 | GET/POST | `/boards/{id}/columns` | any member |
 | PUT/DELETE | `/columns/{id}` | any member |
-| GET/POST | `/boards/{id}/cards` (query: `label`, `due_before`, `due_after`, `assignee`, `q`) | filtered read |
-| GET/PUT/DELETE | `/cards/{id}` | any member of the card's board |
-| POST | `/cards/{id}/move` | `{column_id, position_before, position_after}` |
+| GET/POST | `/boards/{id}/cards` (query: `label`, `due_before`, `due_after`, `assignee`, `q`) | filtered read — *planned, Task 7 (not yet implemented); any member of the board* |
+| GET/PUT/DELETE | `/cards/{id}` | any member of the card's board — *planned, Task 7 (not yet implemented)* |
+| POST | `/cards/{id}/move` | `{column_id, position_before, position_after}` — *planned, Task 7 (not yet implemented)* |
 | GET/POST | `/boards/{id}/labels` | any member |
 | PUT/DELETE | `/labels/{id}` | any member |
 
 Error shape: `{ "detail": str, "code": "E_XXX" }` so the client can branch on codes, not strings.
+
+## Input Validation & Error Handling
+
+- Request bodies are validated by Pydantic schemas at the route boundary.
+  `RequestValidationError` responses keep the stable
+  `{"detail": "validation failed", "code": "E_422"}` shape and add a
+  machine-readable `errors` list of controlled, per-field strings. Every
+  string is built from a registry of recognized field names and the Pydantic
+  error type; raw submitted values, request bodies, and exception context
+  are never forwarded, so client input such as passwords or refresh tokens
+  is not echoed in 422 bodies.
+- Services raise `ApiError(status_code, code, message, extra=None)`; the
+  registered exception handlers shape the responses:
+  - `ApiError` → `{"detail": message, "code": code}` plus any `extra` keys;
+  - FastAPI/Starlette `HTTPException` → mapped to a stable code via a
+    status→code table (custom codes carried in the detail are preserved);
+  - `RequestValidationError` → the 422 shape above;
+  - any other unhandled exception → server-side log, generic
+    `{"detail": "internal server error", "code": "E_500"}` — exception
+    text never reaches the client.
+- `api_error(status, code, message, extra=None)` builds the same response
+  without raising, for handlers that return rather than raise.
+
+## Transactions & Concurrency
+
+- Each service mutation runs in a short transaction: ORM work, one
+  `commit()`, then `refresh()` where the route needs server-assigned
+  values (created boards, invited memberships, issued tokens).
+- Refresh-token rotation (`RefreshService.rotate`) uses a conditional
+  `UPDATE` matching `token_hash`, `user_id`, `revoked = false`,
+  `expires_at > now`. Because that update can match at most one row, two
+  simultaneous presentations of the same token cannot both revoke it:
+  at most one rotation can successfully commit, and subsequent rotations
+  of that token are rejected under the ADR-005 classification.
+- When the successor insert or commit fails, the confirmed rollback
+  reverses the attempted revocation — subject to the token's expiry and to
+  any independent revocation that occurs in the meantime; the client is not
+  guaranteed that an immediate retry will succeed.
+- Observed regression-test outcomes: a SQLite write-lock probe plus
+  repeated simultaneous-rotation rounds each produced a single committed
+  rotation, with all tokens revoked afterward; the stale-session replay
+  test confirms a consumed token triggers owner-wide revocation without a
+  replacement. These results document the behavior tested, not a proof of
+  every interleaving.
+- SQLite databases run in WAL mode (set via a connection-time `PRAGMA` in
+  `db.py`, applied to SQLite URLs only), which allows concurrent reads and
+  writes under normal operating conditions; transactions are kept short to
+  limit lock contention. The ORM layer is designed for PostgreSQL
+  compatibility. PostgreSQL behavior has not yet been verified by the
+  test suite.
 
 ## Key Decisions (ADR summary)
 
@@ -117,7 +167,7 @@ Error shape: `{ "detail": str, "code": "E_XXX" }` so the client can branch on co
 ### ADR-002: SQLite default, Postgres-compatible ORM layer
 - **Context:** Local dev must run with zero services (N1).
 - **Decision:** SQLAlchemy 2.0 with the `sqlite:///` URL as default; `DATABASE_URL` env var switches to Postgres. Alembic migrations only use cross-DB types (no `ARRAY`, no JSONB — JSON stored as TEXT).
-- **Consequences:** No `jsonb` operator speed (irrelevant at this scale); WAL mode enabled for concurrent read/write during dev; `check_same_thread=False` + connection pool sized for the app.
+- **Consequences:** No `jsonb` operator speed (irrelevant at this scale); WAL mode enabled for concurrent read/write during dev; `check_same_thread=False` + connection pool sized for the app. The ORM layer is designed for PostgreSQL compatibility; PostgreSQL behavior has not yet been verified by the test suite.
 
 ### ADR-003: Fractional (float) positioning for cards & columns
 - **Context:** Drag-and-drop reorder must be a single API call without renumbering every sibling.
@@ -129,11 +179,25 @@ Error shape: `{ "detail": str, "code": "E_XXX" }` so the client can branch on co
 - **Context:** Python 3.15; `passlib`'s version-detection is broken against `bcrypt >= 4.1`.
 - **Decision:** Use the `bcrypt` library behind a 4-line `hash_password`/`verify_password` wrapper in `app/security/passwords.py`.
 - **Consequences:** One more small dependency, no maintenance risk; hashing params cost=12.
+- **72-byte password ceiling:** SprintBoard enforces
+  bcrypt's 72-byte UTF-8 input limit through a shared
+  `ensure_password_within_limit` guard at the schema,
+  service and hashing layers. Oversized passwords
+  receive HTTP 422 at the API boundary. The hashing
+  wrapper explicitly rejects oversized inputs,
+  preventing silent truncation and inconsistent
+  behavior across bcrypt versions.
 
 ### ADR-005: Refresh tokens in DB, access tokens stateless
 - **Context:** Logout must invalidate an active session; a stateless JWT alone cannot do that.
 - **Decision:** Access = HS256 JWT (15 min, no DB). Refresh = 256-bit random, stored **hashed (SHA-256)** in `refresh_tokens`, 7-day TTL, rotated on each use, old row revoked.
 - **Consequences:** Revocation works; a stolen refresh token is only usable once; DB lookup on every refresh is acceptable (once per user-session per 15 min).
+- **Revised 2026-12-29 (supersedes the original "revoke the whole chain on any reuse" reading):** a rejected refresh presentation is classified from the fresh persisted row, and only one class carries a mass-revocation side effect:
+  - **valid** token → atomic rotation (conditional UPDATE + new row, one transaction);
+  - **unknown** digest or **ownership mismatch** → reject, **no** session revocation, no replacement (the conditional UPDATE is scoped to the owner's rows, so no other user's sessions can be touched);
+  - **expired but unrevoked** → reject, **no** mass revocation (expiration alone is not a theft signal);
+  - **previously revoked** replay → theft signal: revoke **all** of the verified owner's sessions, mint no replacement, 401 `E_401`.
+  Rejected presentations release their transaction (rollback when nothing was written) so no write lock is held. Regression tests pin all four classes at service and route level.
 
 ### ADR-006: dnd-kit, not react-beautiful-dnd
 - **Context:** RBD is deprecated (archived in favor of dnd-kit).
@@ -151,7 +215,7 @@ Error shape: `{ "detail": str, "code": "E_XXX" }` so the client can branch on co
 |------|-----------|
 | SQLite write lock under concurrent drag-and-drop storms | WAL mode + short transactions; only one `move` endpoint, no polling loops |
 | Position float precision exhaustion after thousands of midpoints | Rebase guard at gap < 1e-9 (unit-tested) |
-| Refresh-token endpoint abuse (reuse attack) | Single-use rotation + revocation of the whole chain on detected reuse |
+| Refresh-token endpoint abuse (reuse attack) | Single-use rotation; on replay of a previously-rotated token, the verified owner's sessions are all revoked (original wording: "revocation of the whole chain on detected reuse" — superseded 2026-12-29 by the classification in ADR-005: unknown / mismatched / expired-unrevoked presentations are rejected without mass revocation) |
 | Cross-user data leakage via direct card/column URLs | Every resource handler re-checks board membership in the service layer, not just the route decorator; covered by integration tests |
 | Python 3.15 + C-extension compatibility | Pin `bcrypt` (pure-Wheel available), avoid `uvloop`/`uvicorn` C-edge cases: uvicorn workers run on asyncio, fine; pin tested versions in `requirements.txt` |
 | Credential stuffing on `/auth/login` | In-memory per-IP sliding window: 5 req/60s, 429 on breach (unit-tested, documented as dev-grade; swap for redis later) |

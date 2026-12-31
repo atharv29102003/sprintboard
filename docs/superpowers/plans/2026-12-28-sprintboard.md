@@ -10,6 +10,28 @@
 
 **Spec:** `docs/architecture.md` (all requirements F1–F8, N1–N8, ADRs 001–007 live there)
 
+## Completion Status (as of 2026-12-31, HEAD `aa69719`)
+
+- **Task 1 — completed** (commit `28cb799`).
+- **Task 2 — completed** (commit `2bd5f19`).
+- **Task 3 — completed** (commit `1d82b1d`).
+- **Task 4 — completed** (commit `9fa1321`).
+- **Task 5 — completed** (commit `8ff5b6e`), revised by the 2026-12-29
+  refresh-token rejection-policy update (Phase 1A; superseding notes in
+  Task 5 and Review Focus #2 above).
+- **Task 6 — completed** (commit `aa69719`), including the Phase 1B
+  safe-422 validation errors and the 72-byte password ceiling.
+- **Task 7 — not started.** Tasks 8–12 not started.
+- Step checkboxes below predate the implementation and are not
+  maintained per step; the status above is authoritative.
+- Post-implementation audit phases from the 2026-12-30 security review:
+  Phase 1A (refresh-token rejection policy) and Phase 1B (safe
+  validation errors, 72-byte password limit) completed and committed;
+  Phase 1C (SECRET_KEY/JWT configuration validation), Phase 1D
+  (registration concurrency and email normalization), and Phase 1E
+  (rate-limiter hardening) remain pending and must finish before Task 7
+  begins.
+
 ## Global Constraints
 
 - Python 3.15, no C-extension deps beyond `bcrypt` (pure wheels exist) — ADR-004
@@ -24,7 +46,7 @@
 ## Review Focus
 
 1. **Cross-user access via direct URL** — `GET /api/v1/cards/{id}` for a card on someone else's board returns 404 (not 403), tested in Task 9
-2. **Refresh-token reuse** — presenting an already-rotated refresh token revokes *all* of that user's sessions (theft signal), tested in Task 5
+2. **Refresh-token reuse** — presenting an already-rotated refresh token revokes *all* of that user's sessions (theft signal), tested in Task 5. *(Superseded 2026-12-29: replay of a **previously revoked** token is the mass-revocation case; unknown, ownership-mismatched, and expired-unrevoked presentations are rejected without revoking any sessions. See architecture.md ADR-005 (revised).)*
 3. **Move-to-same-column-same-slot** — moving a card to exactly where it is returns 200 and no DB write, tested in Task 9
 4. **Empty-board onboarding** — a freshly created board has Backlog/In Progress/Done with the owner as a member row, tested in Task 6
 5. **Filter + position interplay** — filtering by label does not corrupt position math: a move computed from the *unfiltered* column order still lands correctly, tested in Task 9
@@ -90,7 +112,7 @@
 - Test: `backend/tests/test_passwords.py`, `backend/tests/test_auth_service.py`
 
 **Interfaces:**
-- Produces: `hash_password(pw: str) -> str`, `verify_password(pw: str, hash: str) -> bool` (bcrypt cost 12; `E_422`-less pure functions). `issue_access_token(user_id, email) -> str` (HS256, `exp` = now + `ACCESS_TOKEN_TTL`), `decode_access_token(token) -> TokenPayload` raising `InvalidTokenError` (expired/invalid signatures both → 401 `E_401` at the route). `RefreshService.rotate(user, old_token: str | None) -> RefreshTokenPair` — new random 256-bit token, stored **hashed**; `old_token` row marked revoked; **if `old_token`'s row is already revoked → revoke ALL of user's tokens, then issue a fresh pair** (reuse ⇒ theft) — `pair.reuse_detected: bool` on the result. `RateLimiter(limit, window)` with `is_allowed(ip: str) -> bool`; unit-tested with fake clocks.
+- Produces: `hash_password(pw: str) -> str`, `verify_password(pw: str, hash: str) -> bool` (bcrypt cost 12; `E_422`-less pure functions). `issue_access_token(user_id, email) -> str` (HS256, `exp` = now + `ACCESS_TOKEN_TTL`), `decode_access_token(token) -> TokenPayload` raising `InvalidTokenError` (expired/invalid signatures both → 401 `E_401` at the route). `RefreshService.rotate(user, old_token: str | None) -> RefreshTokenPair` — new random 256-bit token, stored **hashed**; `old_token` row marked revoked; **if `old_token`'s row is already revoked → revoke ALL of user's tokens, then issue a fresh pair** (reuse ⇒ theft) — `pair.reuse_detected: bool` on the result. *(Superseded 2026-12-29: no replacement is ever issued on rejection, and mass revocation applies only to the previously-revoked (replay) case; unknown / mismatched / expired-unrevoked presentations are rejected without side effects. See architecture.md ADR-005 (revised).)* `RateLimiter(limit, window)` with `is_allowed(ip: str) -> bool`; unit-tested with fake clocks.
 - [ ] **Step 1: Failing tests** — `verify(hash, wrong)` False, `verify(hash, right)` True; `decode` of tampered token raises; rotation: token A → B (A row revoked=True); rotating with B → C fine; **rotating with A again → all of user's tokens revoked and `reuse_detected=True` on the new pair**; rate limiter: 5 allowed, 6th denied, after window (fake clock +61s) allowed again; password `< 8 chars` rejected at schema layer (422, `E_422`).
 - [ ] **Step 2: Run → FAIL** · **Step 3: Implement** · **Step 4: Run → PASS** · **Step 5: Commit** — `git commit -m "auth services: bcrypt, JWT, rotating hashed refresh tokens, rate limiter"`
 
