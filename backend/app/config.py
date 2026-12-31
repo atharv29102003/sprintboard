@@ -5,12 +5,21 @@ overridden per-process. In tests the fixture in ``tests/conftest.py``
 constructs a dedicated Settings instance pointing at a temp SQLite file,
 so no ``.env`` is ever read by the test suite.
 """
+
 from __future__ import annotations
 
 from functools import lru_cache
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Environment names accepted by the application. Classification is
+# case-insensitive and ignores surrounding whitespace. Any other value is
+# rejected at application startup (see ``create_app`` in app.main) so a
+# typo such as "prodction" cannot silently disable the production
+# protections. "prod" is the short alias for "production"; "test" is the
+# name used by the test fixtures.
+RECOGNIZED_ENVIRONMENTS = frozenset({"development", "test", "prod", "production"})
 
 
 class Settings(BaseSettings):
@@ -27,8 +36,10 @@ class Settings(BaseSettings):
 
     # -- secrets -----------------------------------------------------------
     # HS256 key for access tokens. MUST be supplied via the environment in
-    # production; a missing value in production mode aborts startup (see
-    # ``require_production_secret`` in tests and the check in main.py).
+    # production; unset, empty, weak or placeholder values abort startup in
+    # production mode (``_validate_startup_configuration`` in app.main).
+    # The 32-byte minimum is a floor, not an entropy guarantee: generate
+    # production keys cryptographically (command in .env.example).
     SECRET_KEY: str | None = Field(default=None)
 
     # -- token lifetimes (ADR-005) ------------------------------------------
@@ -40,13 +51,13 @@ class Settings(BaseSettings):
     RATE_WINDOW: int = Field(default=60, description="sliding window, seconds")
 
     # -- environment flag ----------------------------------------------------
-    # "production" forces the SECRET_KEY requirement; anything else is treated
-    # as development.
+    # Recognized names (see RECOGNIZED_ENVIRONMENTS); unrecognized values are
+    # rejected at application startup, so they can never be reached here.
     ENV: str = Field(default="development")
 
     @property
     def is_production(self) -> bool:
-        return self.ENV.lower() in {"production", "prod"}
+        return self.ENV.strip().lower() in {"production", "prod"}
 
 
 @lru_cache
