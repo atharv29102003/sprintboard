@@ -29,6 +29,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         docs_url="/api/v1/docs",
         redoc_url=None,
     )
+    app.state.settings = settings  # deps.app_settings resolves the app's Settings
     _register_exception_handlers(app)
 
     api = APIRouter(prefix="/api/v1")
@@ -39,9 +40,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(api)
 
-    # Routers for auth, boards, columns, labels, cards are mounted here as
-    # they land (Task 6+); the factory is the single place where wiring
-    # happens so tests can build a bare app with a fresh database.
+    # Task 6: auth + boards + columns + labels routers (cards land in Task 7).
+    from app.api import auth as auth_api
+    from app.api import boards as boards_api
+    from app.api import columns as columns_api
+    from app.api import labels as labels_api
+
+    app.include_router(auth_api.router, prefix="/api/v1")
+    app.include_router(auth_api.me_router, prefix="/api/v1")
+    app.include_router(boards_api.router, prefix="/api/v1")
+    app.include_router(columns_api.router, prefix="/api/v1")
+    app.include_router(labels_api.router, prefix="/api/v1")
 
     return app
 

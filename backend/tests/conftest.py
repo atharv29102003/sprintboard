@@ -6,8 +6,6 @@ gets its own file and schema, torn down afterwards.
 """
 from __future__ import annotations
 
-import os
-import tempfile
 from collections.abc import Iterator
 
 import pytest
@@ -32,7 +30,6 @@ def app(tmp_path: Iterator) -> Iterator:
 
     # Point the module-level engine/session factory at the temp file.
     engine, _session_factory = init_test_session(url)
-    from app.db import Base
 
     Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)

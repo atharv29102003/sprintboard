@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import date
 
 from app.models import Board, BoardMember, Card, CardLabel, Column_, Label, User
+
 PLACEHOLDER_HASH = "x" * 128
 
 

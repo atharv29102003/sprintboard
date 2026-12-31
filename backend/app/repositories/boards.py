@@ -8,8 +8,12 @@ from app.models import Board, BoardMember, Card, Column_, Label, User
 
 
 def get_board_with_members(db: Session, board_id: int) -> Board | None:
+    from sqlalchemy.orm import selectinload
+
     return db.scalar(
-        select(Board).options(selectinload(Board.members)).where(Board.id == board_id)
+        select(Board).options(
+            selectinload(Board.members).selectinload(BoardMember.user)
+        ).where(Board.id == board_id)
     )
 
 
@@ -45,8 +49,22 @@ def get_user_by_email(db: Session, email: str) -> User | None:
     return db.scalar(select(User).where(User.email == email.lower()))
 
 
+def get_column(db: Session, column_id: int) -> Column_ | None:
+    return db.scalar(select(Column_).where(Column_.id == column_id))
+
+
+def get_label_by_id(db: Session, label_id: int) -> Label | None:
+    return db.scalar(select(Label).where(Label.id == label_id))
+
+
+def list_labels(db: Session, board_id: int) -> list[Label]:
+    return list(
+        db.scalars(select(Label).where(Label.board_id == board_id).order_by(Label.name)).all()
+    )
+
+
 def get_board_with_columns_and_labels(db: Session, board_id: int) -> Board | None:
-    """Load a board eager‑loading columns + their cards + all labels."""
+    """Load a board eager‑loading columns + their cards + all labels + members."""
     return db.scalar(
         select(Board)
         .options(
@@ -54,6 +72,7 @@ def get_board_with_columns_and_labels(db: Session, board_id: int) -> Board | Non
             .selectinload(Column_.cards)
             .selectinload(Card.labels),
             selectinload(Board.labels),
+            selectinload(Board.members).selectinload(BoardMember.user),
         )
         .where(Board.id == board_id)
     )

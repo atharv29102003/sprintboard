@@ -1,9 +1,9 @@
 """Task 3: board + membership permission matrix, default columns, invites."""
 from __future__ import annotations
 
-from app.models import Board, BoardMember, Column_, User
-from app.services import boards as svc
 from app.api.errors import ApiError
+from app.models import BoardMember, User
+from app.services import boards as svc
 
 PLACEHOLDER_HASH = "x" * 128
 

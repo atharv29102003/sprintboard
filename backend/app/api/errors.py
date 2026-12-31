@@ -103,6 +103,68 @@ def _code_for_status(status_code: int, http_exc: StarletteHTTPException | None =
     return _STATUS_TO_CODE.get(status_code, ErrorCodes.E_500).value
 
 
+# Recognized request-body field names in this API's schemas. The
+# sanitizer only ever echoes a name from this registry; anything else
+# (client-invented keys, list indices, nested paths) maps to the
+# generic "body" so no arbitrary string reaches the wire.
+_VALIDATION_FIELDS = frozenset(
+    {
+        "email",
+        "name",
+        "password",
+        "refresh_token",
+        "title",
+        "description",
+        "position",
+        "color",
+    }
+)
+
+
+def _safe_validation_field(loc: object) -> str:
+    """Last registry-known field segment of a pydantic ``loc`` tuple."""
+    if isinstance(loc, (list, tuple)):
+        for part in reversed(loc):
+            if isinstance(part, str) and part in _VALIDATION_FIELDS:
+                return part
+    return "body"
+
+
+def _safe_validation_message(entry: dict[str, Any]) -> str:
+    """One controlled, JSON-safe feedback string for a pydantic error entry.
+
+    Only the error ``type`` drives the wording and a registry-checked field
+    name from ``loc``; the raw ``msg``, the submitted ``input``, and any
+    exception object carried in ``ctx`` are never forwarded.
+    """
+    etype = entry.get("type")
+    ctx = entry.get("ctx")
+    ctx = ctx if isinstance(ctx, dict) else {}
+    field = _safe_validation_field(entry.get("loc"))
+    if etype == "missing":
+        return f"{field} is required"
+    if etype == "json_invalid":
+        return "request body must be valid JSON"
+    if etype == "string_type":
+        return f"{field} must be a string"
+    if etype in ("string_too_short", "string_too_long"):
+        key = "min_length" if etype == "string_too_short" else "max_length"
+        bound = ctx.get(key)
+        bound = bound if isinstance(bound, int) and not isinstance(bound, bool) else None
+        kind = "minimum" if etype == "string_too_short" else "maximum"
+        word = "short" if etype == "string_too_short" else "long"
+        suffix = f" ({kind} {bound} characters)" if bound is not None else ""
+        return f"{field} is too {word}{suffix}"
+    # value_error (including custom validators like the 72-byte password
+    # ceiling) and any unrecognized type: safe generic feedback.
+    return f"{field} is invalid"
+
+
+def _safe_validation_errors(exc: RequestValidationError) -> list[str]:
+    """Field-level 422 feedback as a list of controlled strings."""
+    return [_safe_validation_message(entry) for entry in exc.errors()]
+
+
 def _register_exception_handlers(app: FastAPI) -> None:
     """Unify every error path onto the {detail, code} shape."""
 
@@ -125,7 +187,7 @@ def _register_exception_handlers(app: FastAPI) -> None:
             content={
                 "detail": "validation failed",
                 "code": ErrorCodes.E_422.value,
-                "errors": exc.errors(),
+                "errors": _safe_validation_errors(exc),
             },
         )
 
@@ -144,6 +206,6 @@ def _register_exception_handlers(app: FastAPI) -> None:
 __all__ = [
     "ApiError",
     "ErrorCodes",
-    "api_error",
     "_register_exception_handlers",
+    "api_error",
 ]

@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.errors import ApiError, ErrorCodes
-from app.models import Board, BoardMember, Column_, User
+from app.models import Board, BoardMember, Column_, Label, User
 from app.repositories import boards as boards_repo
 
 DEFAULT_COLUMNS = ["Backlog", "In Progress", "Done"]
@@ -67,6 +67,58 @@ def create_board(db: Session, user: User, title: str, description: str = "") -> 
 
 def list_accessible_boards(db: Session, user: User) -> list[Board]:
     return boards_repo.list_user_boards(db, user.id)
+
+
+def get_board(db: Session, user: User, board_id: int) -> Board:
+    """Board detail (columns + cards + labels + members); 404 E_404 for non-members."""
+    require_board_access(db, user, board_id, need="read")
+    board = boards_repo.get_board_with_columns_and_labels(db, board_id)
+    if board is None:  # pragma: no cover — access check already 404'd
+        raise ApiError(404, ErrorCodes.E_404, "board not found")
+    return board
+
+
+def get_board_columns(db: Session, user: User, board_id: int) -> list[Column_]:
+    """Columns (with cards + labels) of a board the user may read."""
+    require_board_access(db, user, board_id, need="read")
+    return list(boards_repo.get_columns_with_cards_and_labels(db, board_id))
+
+
+def create_column_in_board(db: Session, user: User, board_id: int, title: str, position: float | None = None) -> Column_:
+    """Member-gated wrapper: access check + create + commit (route stays a one-liner)."""
+    require_board_access(db, user, board_id, need="write")
+    column = create_column(db, board_id, title, position)
+    db.commit()
+    return column
+
+
+def get_column(db: Session, user: User, column_id: int, need: str = "read") -> Column_:
+    """Column by id; 404 E_404 if it does not exist OR the user lacks access to its board (IDOR-safe)."""
+    column = boards_repo.get_column(db, column_id)
+    if column is None:
+        raise ApiError(404, ErrorCodes.E_404, "column not found")
+    require_board_access(db, user, column.board_id, need=need)
+    return column
+
+
+def list_labels(db: Session, user: User, board_id: int) -> list[Label]:
+    require_board_access(db, user, board_id, need="read")
+    return list(boards_repo.list_labels(db, board_id))
+
+
+def create_label_in_board(db: Session, user: User, board_id: int, name: str, color: str = "#888888") -> Label:
+    require_board_access(db, user, board_id, need="write")
+    label = create_label(db, board_id, name, color)
+    db.commit()
+    return label
+
+
+def get_label(db: Session, user: User, label_id: int, need: str = "read") -> Label:
+    label = boards_repo.get_label_by_id(db, label_id)
+    if label is None:
+        raise ApiError(404, ErrorCodes.E_404, "label not found")
+    require_board_access(db, user, label.board_id, need=need)
+    return label
 
 
 def invite_member(db: Session, user: User, board_id: int, email: str) -> BoardMember:

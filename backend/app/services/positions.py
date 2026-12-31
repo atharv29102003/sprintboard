@@ -13,6 +13,8 @@ Convention (pinned by tests in test_positions.py):
 """
 from __future__ import annotations
 
+from itertools import pairwise
+
 POSITION_EPSILON = 1e-9
 _APPEND_STEP = 1.0
 
@@ -42,7 +44,7 @@ def needs_rebase(values: list[float]) -> bool:
 
     ``values`` is in stored (sorted) order.
     """
-    for a, b in zip(values, values[1:]):
+    for a, b in pairwise(values):
         if b - a < POSITION_EPSILON:
             return True
     return False

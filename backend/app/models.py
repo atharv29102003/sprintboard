@@ -11,7 +11,7 @@ Primary keys:
 """
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 from sqlalchemy import (
     Boolean,
@@ -30,7 +30,7 @@ from app.db import Base
 
 
 def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _pk() -> Mapped[int]:
@@ -49,13 +49,13 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(128), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
-    boards: Mapped[list["Board"]] = relationship(
+    boards: Mapped[list[Board]] = relationship(
         back_populates="owner", foreign_keys="Board.owner_id", cascade="all, delete-orphan"
     )
-    memberships: Mapped[list["BoardMember"]] = relationship(
+    memberships: Mapped[list[BoardMember]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
-    refresh_tokens: Mapped[list["RefreshToken"]] = relationship(
+    refresh_tokens: Mapped[list[RefreshToken]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
 
@@ -70,13 +70,13 @@ class Board(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
-    owner: Mapped["User"] = relationship(back_populates="boards", foreign_keys=[owner_id])
-    members: Mapped[list["BoardMember"]] = relationship(back_populates="board", cascade="all, delete-orphan")
-    columns: Mapped[list["Column_"]] = relationship(
+    owner: Mapped[User] = relationship(back_populates="boards", foreign_keys=[owner_id])
+    members: Mapped[list[BoardMember]] = relationship(back_populates="board", cascade="all, delete-orphan")
+    columns: Mapped[list[Column_]] = relationship(
         back_populates="board", cascade="all, delete-orphan", order_by="Column_.position"
     )
-    labels: Mapped[list["Label"]] = relationship(back_populates="board", cascade="all, delete-orphan")
-    cards: Mapped[list["Card"]] = relationship(back_populates="board", cascade="all, delete-orphan")
+    labels: Mapped[list[Label]] = relationship(back_populates="board", cascade="all, delete-orphan")
+    cards: Mapped[list[Card]] = relationship(back_populates="board", cascade="all, delete-orphan")
 
 
 class BoardMember(Base):
@@ -94,8 +94,8 @@ class BoardMember(Base):
     role: Mapped[str] = mapped_column(String(16), nullable=False, default="member")
     joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
-    board: Mapped["Board"] = relationship(back_populates="members")
-    user: Mapped["User"] = relationship(back_populates="memberships")
+    board: Mapped[Board] = relationship(back_populates="members")
+    user: Mapped[User] = relationship(back_populates="memberships")
 
     @property
     def is_owner(self) -> bool:
@@ -118,8 +118,8 @@ class Column_(Base):
     # float, which is what the position math in services/positions.py wants.
     position: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
 
-    board: Mapped["Board"] = relationship(back_populates="columns")
-    cards: Mapped[list["Card"]] = relationship(
+    board: Mapped[Board] = relationship(back_populates="columns")
+    cards: Mapped[list[Card]] = relationship(
         back_populates="column", cascade="all, delete-orphan", order_by="Card.position"
     )
 
@@ -143,9 +143,9 @@ class Card(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
-    board: Mapped["Board"] = relationship(back_populates="cards")
-    column: Mapped["Column_"] = relationship(back_populates="cards")
-    labels: Mapped[list["Label"]] = relationship(secondary="card_labels", back_populates="cards")
+    board: Mapped[Board] = relationship(back_populates="cards")
+    column: Mapped[Column_] = relationship(back_populates="cards")
+    labels: Mapped[list[Label]] = relationship(secondary="card_labels", back_populates="cards")
 
 
 class Label(Base):
@@ -166,8 +166,8 @@ class Label(Base):
     # validated in the service layer (ADR-002 keeps constraints portable).
     color: Mapped[str] = mapped_column(String(7), nullable=False, default="#888888")
 
-    board: Mapped["Board"] = relationship(back_populates="labels")
-    cards: Mapped[list["Card"]] = relationship(secondary="card_labels", back_populates="labels")
+    board: Mapped[Board] = relationship(back_populates="labels")
+    cards: Mapped[list[Card]] = relationship(secondary="card_labels", back_populates="labels")
 
 
 class CardLabel(Base):
@@ -196,19 +196,19 @@ class RefreshToken(Base):
     revoked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
-    user: Mapped["User"] = relationship(back_populates="refresh_tokens")
+    user: Mapped[User] = relationship(back_populates="refresh_tokens")
 
 
 Column = Column_  # alias so schemas/services can write "Column" naturally
 
 __all__ = [
-    "User",
     "Board",
     "BoardMember",
-    "Column_",
-    "Column",
     "Card",
-    "Label",
     "CardLabel",
+    "Column",
+    "Column_",
+    "Label",
     "RefreshToken",
+    "User",
 ]

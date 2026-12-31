@@ -77,17 +77,19 @@ class ColumnIn(BaseModel):
     title: str = Field(min_length=1, max_length=120)
 
 
+class ColumnUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    position: float | None = Field(default=None, gt=0)
+
+
 class LabelIn(BaseModel):
     name: str = Field(min_length=1, max_length=60)
     color: str = Field(default="#888888", pattern=r"^#[0-9A-Fa-f]{6}$")
 
 
-class LabelOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: int
-    name: str
-    color: str
+class LabelUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=60)
+    color: str | None = Field(default=None, pattern=r"^#[0-9A-Fa-f]{6}$")
 
 
 class MemberInvite(BaseModel):

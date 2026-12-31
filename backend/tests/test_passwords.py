@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import time
 
-import jwt
 import pytest
 
 from app.config import Settings
@@ -30,6 +29,30 @@ def test_hashes_are_unique_salts() -> None:
 def test_verify_rejects_non_bcrypt_hash() -> None:
     fake = "sha256:" + hashlib.sha256(b"x").hexdigest()
     assert passwords.verify_password("x", fake) is False
+
+
+def test_hash_password_rejects_oversized_input_directly() -> None:
+    """Hashing >72 UTF-8 bytes raises explicitly — never truncated."""
+    oversized = "p" * 73
+    assert len(oversized.encode("utf-8")) == 73
+    with pytest.raises(ValueError):
+        passwords.hash_password(oversized)
+
+
+def test_verify_password_returns_false_for_oversized_input() -> None:
+    """An oversized verification input returns False without raising —
+    it can never match, because no hash could have been derived from it."""
+    hashed = passwords.hash_password("validpass1")
+    assert passwords.verify_password("€" * 40, hashed) is False  # 120 bytes
+
+
+def test_prefix_password_cannot_authenticate() -> None:
+    """A 73-byte password whose first 72 bytes equal a valid password must
+    not authenticate: verification is not truncated to the 72-byte prefix."""
+    base = "b" * 72  # exactly at the ceiling: valid
+    hashed = passwords.hash_password(base)
+    assert passwords.verify_password(base, hashed) is True
+    assert passwords.verify_password(base + "x", hashed) is False  # 73 bytes
 
 
 def _settings(secret: str = "0123456789abcdef0123456789abcdef") -> Settings:
