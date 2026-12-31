@@ -222,3 +222,31 @@ def test_column_and_label_routes(client: TestClient):
     # delete column
     r = client.delete(f"/api/v1/columns/{col['id']}", headers=_auth_headers(token))
     assert r.status_code == 204
+
+
+# ---------------------------------------------------------------------------
+# Phase 1D: email normalization at the API boundary (sequential coverage —
+# invitation lookup by case-variant email does not exercise the concurrent
+# unique-index race; that is covered by the service-level concurrency test).
+# ---------------------------------------------------------------------------
+
+
+def test_member_invite_case_variant_email(client: TestClient):
+    """Sequential API coverage: inviting by a case/whitespace-variant of a
+    registered email resolves to the stored identity (the invitation's
+    echoed email is the normalized form)."""
+    owner_token = _register_and_login(client, "inv-owner@members.com")
+    _register_and_login(client, "GuestTwo@Members.com")
+
+    r = client.post("/api/v1/boards", json={"title": "Inv"}, headers=_auth_headers(owner_token))
+    board_id = r.json()["id"]
+
+    r = client.post(
+        f"/api/v1/boards/{board_id}/members",
+        json={"email": "  guesttwo@MEMBERS.com "},
+        headers=_auth_headers(owner_token),
+    )
+    assert r.status_code == 201, r.text
+    invite = r.json()
+    assert invite["email"] == "guesttwo@members.com"
+    assert invite["role"] == "member"

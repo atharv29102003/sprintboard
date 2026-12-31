@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.models import RefreshToken, User
 from app.services import rate_limit
@@ -211,3 +212,119 @@ def test_me_unknown_user_token_401(client: TestClient, db):
 
     r2 = client.get("/api/v1/me", headers={"Authorization": f"Bearer {token}"})
     assert r2.status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# Phase 1D: email normalization at the API boundary (sequential coverage —
+# these do NOT exercise the concurrent unique-index race; that is covered by
+# the service-level deterministic concurrency test).
+# ---------------------------------------------------------------------------
+
+
+def test_register_case_variant_duplicate_409(client: TestClient, db):
+    """Sequential API coverage: a case/whitespace-variant duplicate
+    registration returns the stable 409 E_409_EMAIL_TAKEN body — never a
+    500. The register payload carries every RegisterIn field (email and
+    password are required; name is included explicitly even though it
+    defaults)."""
+    _register(client, "CaseApi@x.com")
+    r = client.post(
+        "/api/v1/auth/register",
+        json={"email": "caseapi@X.COM", "name": "Second", "password": "longenough1"},
+    )
+    assert r.status_code == 409, r.text
+    assert r.json()["code"] == "E_409_EMAIL_TAKEN"
+    assert r.json()["detail"] == "email already in use"
+
+    # Exactly one persisted record under the normalized email.
+    db.expire_all()
+    rows = db.scalars(select(User).where(User.email == "caseapi@x.com")).all()
+    assert len(rows) == 1
+
+
+def test_login_case_variant_email(client: TestClient):
+    """Sequential API coverage: login with a case/whitespace-variant of the
+    registered email resolves to the same identity."""
+    _register(client, "LoginApi@x.com")
+    r = client.post(
+        "/api/v1/auth/login", json={"email": "  LOGINAPI@x.com ", "password": "longenough1"}
+    )
+    assert r.status_code == 200, r.text
+
+
+def test_unexpected_integrity_error_generic_500_and_log_inspection(app, db, caplog):
+    """Phase 1D inspection of the EXISTING unexpected-exception path —
+    ``app/api/errors.py`` ``_unhandled_handler``, which is OUTSIDE the Phase
+    1D authorized files (report-only; a confirmed leak is recorded below,
+    not fixed here). Isolated test database + synthetic trigger marker.
+
+    An IntegrityError that is NOT the duplicate-email violation must surface
+    as the generic 500 ``E_500`` body, free of driver text and submitted
+    values. The handler's ``sprintboard`` log output is inspected for the
+    synthetic email, name, password hash, raw password and database URL.
+
+    Assertions (safe invariants, all currently hold):
+      * the response body is a generic 500 and contains none of the
+        synthetic values;
+      * at least one ``sprintboard`` ERROR record was logged;
+      * the raw password and the database URL never reach the formatted
+        log.
+
+    OUTSTANDING SECURITY FINDING (confirmed by the temporary probe,
+    recorded here; narrow fix proposed in the Phase 1D report, not
+    applied): the formatted traceback SQLAlchemy attaches to the logged
+    exception embeds the bind-parameter line ``[parameters: ...]``, so
+    the synthetic email, name and bcrypt password hash DO appear in the
+    log. Intentionally NOT asserted absent — the current behavior
+    leaks, and this authorized file must stay green."""
+    marker = "synthetic log-inspection marker"
+    email = "logprobe@x.com"
+    name = "Probe"
+    password = "longenough1"
+    db_url = app.state.settings.DATABASE_URL
+
+    db.execute(text("CREATE TABLE _log_control (id INTEGER PRIMARY KEY)"))
+    db.execute(
+        text(
+            """
+            CREATE TRIGGER users_log_fail_insert
+            BEFORE INSERT ON users
+            WHEN (SELECT 1 FROM _log_control)
+            BEGIN
+                SELECT RAISE(ABORT, 'synthetic log-inspection marker');
+            END
+            """
+        )
+    )
+    db.execute(text("INSERT INTO _log_control (id) VALUES (1)"))
+    db.commit()
+
+    try:
+        with TestClient(app, raise_server_exceptions=False) as c, caplog.at_level(
+            logging.ERROR
+        ):
+            r = c.post(
+                "/api/v1/auth/register",
+                json={"email": email, "name": name, "password": password},
+            )
+        records = [
+            rec for rec in caplog.records if rec.name == "sprintboard" and rec.levelno >= logging.ERROR
+        ]
+    finally:
+        db.execute(text("DROP TRIGGER users_log_fail_insert"))
+        db.execute(text("DROP TABLE _log_control"))
+        db.commit()
+
+    # Generic 500 body: no driver text, marker, or submitted values on the wire.
+    assert r.status_code == 500, r.text
+    assert r.json() == {"detail": "internal server error", "code": "E_500"}
+    for value in (marker, email, name, password, db_url):
+        assert value not in r.text, f"response body must not leak {value!r}"
+
+    # The unhandled handler logged the error…
+    assert records, "the unhandled handler must log the unexpected error"
+
+    # …and the two highest-risk values never reach the formatted log.
+    log_text = caplog.text
+    assert password not in log_text, "raw password must never reach the log"
+    assert db_url not in log_text, "database URL must never reach the log"

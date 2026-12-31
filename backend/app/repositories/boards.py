@@ -4,6 +4,7 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
+from app.email_utils import normalize_email
 from app.models import Board, BoardMember, Card, Column_, Label, User
 
 
@@ -46,7 +47,7 @@ def get_membership(db: Session, board_id: int, user_id: int) -> BoardMember | No
 
 
 def get_user_by_email(db: Session, email: str) -> User | None:
-    return db.scalar(select(User).where(User.email == email.lower()))
+    return db.scalar(select(User).where(User.email == normalize_email(email)))
 
 
 def get_column(db: Session, column_id: int) -> Column_ | None:

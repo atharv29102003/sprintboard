@@ -18,10 +18,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.api.errors import ApiError, ErrorCodes
 from app.config import Settings
+from app.email_utils import normalize_email
 from app.models import RefreshToken, User
 from app.security import passwords
 
@@ -82,10 +84,92 @@ def _guard_password(password: str) -> None:
         raise ApiError(422, ErrorCodes.E_422, "password exceeds the maximum length")
 
 
+# The unique users.email index created by migration 0001. PostgreSQL
+# names it in error diagnostics; SQLite does not name indexes in its
+# diagnostics, so its classification path matches the verified driver
+# signature instead.
+_EMAIL_INDEX_NAME = "ix_users_email"
+# Verified in-memory driver signature of a users.email UNIQUE violation:
+# (sqlite_errorname, sqlite_errorcode, exact driver message).
+_SQLITE_UNIQUE_ERRORNAME = "SQLITE_CONSTRAINT_UNIQUE"
+_SQLITE_UNIQUE_ERRORCODE = 2067
+_SQLITE_UNIQUE_MESSAGE = "UNIQUE constraint failed: users.email"
+
+
+def _driver_sqlstate(orig: BaseException) -> str | None:
+    """Structured SQLSTATE from driver diagnostics; ``None`` if absent.
+
+    psycopg2 exposes ``pgcode``; psycopg3 exposes ``sqlstate``; libpq
+    diagnostics expose ``diag.sqlstate``. Error-message text is never
+    parsed."""
+    sqlstate = getattr(orig, "pgcode", None) or getattr(orig, "sqlstate", None)
+    if sqlstate:
+        return sqlstate
+    diag = getattr(orig, "diag", None)
+    if diag is not None:
+        return getattr(diag, "sqlstate", None) or None
+    return None
+
+
+def _driver_constraint_name(orig: BaseException) -> str | None:
+    """Structured constraint name from libpq/psycopg diagnostics;
+    ``None`` if absent. Requires ``diag.constraint_name`` — message
+    text is never parsed and no top-level attribute is consulted."""
+    diag = getattr(orig, "diag", None)
+    if diag is not None:
+        name = getattr(diag, "constraint_name", None)
+        if name:
+            return name
+    return None
+
+
+def _is_duplicate_email_error(exc: IntegrityError) -> bool:
+    """Return True ONLY when ``exc`` is verifiably a UNIQUE violation on
+    the users.email index.
+
+    - SQLite: exact match on the verified driver signature —
+      ``sqlite_errorname`` == "SQLITE_CONSTRAINT_UNIQUE",
+      ``sqlite_errorcode`` == 2067, and the driver message exactly
+      "UNIQUE constraint failed: users.email". No substring matching:
+      NOT NULL on users.email, trigger aborts, composite UNIQUE
+      violations, and any message merely containing the "users.email"
+      substring classify False. Manually constructed sqlite3 errors
+      (no driver attributes) classify False.
+    - PostgreSQL (SYNTHETIC unit-test coverage only — no PG driver is
+      installed, so actual PostgreSQL behavior remains unverified):
+      structured SQLSTATE 23505 AND ``diag.constraint_name``
+      "ix_users_email". Missing or unknown diagnostics classify False.
+
+    Every False leaves the error to be re-raised unchanged: lock
+    errors, operational errors, and unrelated IntegrityErrors are
+    never converted into duplicate-email conflicts."""
+    orig = getattr(exc, "orig", None)
+    if orig is None:
+        return False
+
+    errorname = getattr(orig, "sqlite_errorname", None)
+    if errorname is not None:
+        return (
+            errorname == _SQLITE_UNIQUE_ERRORNAME
+            and getattr(orig, "sqlite_errorcode", None) == _SQLITE_UNIQUE_ERRORCODE
+            and str(orig) == _SQLITE_UNIQUE_MESSAGE
+        )
+
+    if _driver_sqlstate(orig) != "23505":
+        return False
+    return _driver_constraint_name(orig) == _EMAIL_INDEX_NAME
+
+
 def register(db: Session, email: str, name: str, password: str) -> User:
-    """Create a user; 409 E_409_EMAIL_TAKEN if the email already exists."""
+    """Create a user; 409 E_409_EMAIL_TAKEN if the email already exists.
+
+    The sequential lookup catches the common case; the database unique
+    index is the authoritative guard against the concurrent
+    check-then-insert race. A verified duplicate-email failure is
+    rolled back and converted to the existing 409 response; every other
+    database failure is rolled back and re-raised unchanged."""
     _guard_password(password)
-    email = email.lower().strip()
+    email = normalize_email(email)
     existing = db.scalar(select(User).where(User.email == email))
     if existing is not None:
         raise ApiError(409, ErrorCodes.E_409_EMAIL_TAKEN, "email already in use")
@@ -96,7 +180,18 @@ def register(db: Session, email: str, name: str, password: str) -> User:
         password_hash=passwords.hash_password(password),
     )
     db.add(user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        if _is_duplicate_email_error(exc):
+            raise ApiError(409, ErrorCodes.E_409_EMAIL_TAKEN, "email already in use") from None
+        raise
+    except SQLAlchemyError:
+        # Other commit failures (OperationalError, lock contention, …):
+        # roll back so the session stays usable, then re-raise unchanged.
+        db.rollback()
+        raise
     db.refresh(user)
     return user
 
@@ -106,7 +201,7 @@ def verify_credentials(db: Session, email: str, password: str) -> User:
     # Byte ceiling enforced before any lookup: known and unknown users
     # both get the same 422 E_422 (no user enumeration).
     _guard_password(password)
-    user = db.scalar(select(User).where(User.email == email.lower().strip()))
+    user = db.scalar(select(User).where(User.email == normalize_email(email)))
     if user is None or not passwords.verify_password(password, user.password_hash):
         raise InvalidCredentials()
     return user

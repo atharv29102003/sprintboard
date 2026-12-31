@@ -2,18 +2,21 @@
 from __future__ import annotations
 
 import hashlib
+import sqlite3
 import threading
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
 from sqlalchemy import select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from app.api.errors import ApiError
 from app.config import Settings
 from app.models import RefreshToken, User
+from app.repositories import boards as boards_repo
 from app.schemas.auth import LoginIn, RegisterIn
 from app.security import passwords
 from app.services import auth
@@ -516,3 +519,419 @@ def test_refresh_stale_session_replay(db, settings):
     assert res.reuse_detected is True
     assert res.token is None
     s_a.close()
+
+
+# ---------------------------------------------------------------------------
+# Phase 1D: registration concurrency + email normalization
+# ---------------------------------------------------------------------------
+
+
+def _register_worker(engine, outcome, errors) -> None:
+    """Thread target: register ``race@race.com`` in an independent session.
+
+    Worker threads never raise; the main thread asserts on the recorded
+    results. Exceptions from the ApiError (loser) branch — including the
+    loser's verification query — are recorded in ``errors`` as well."""
+    s = Session(bind=engine)
+    try:
+        user = register(s, "race@race.com", "Racer", "verysecret1")
+        outcome.append(("ok", user.email))
+    except ApiError as exc:
+        # The loser: the service must have rolled the failed transaction
+        # back, so this same session can still read the persisted state.
+        try:
+            rows = s.scalars(select(User)).all()
+            outcome.append(("conflict", exc.status_code, exc.code, len(rows)))
+        except BaseException as inner:  # noqa: BLE001 - surfaced by the main thread
+            errors.append(inner)
+    except BaseException as exc:  # noqa: BLE001 - surfaced by the main thread
+        errors.append(exc)
+    finally:
+        s.close()
+
+
+def test_register_concurrent_duplicate(db, monkeypatch):
+    """Two workers race the check-then-insert window on the same email.
+
+    The barrier sits inside a monkeypatched wrapper around password
+    hashing, so it fires only AFTER both duplicate lookups have passed
+    and BEFORE either INSERT proceeds (a barrier at worker start would
+    not exercise the race: the first worker's insert would commit before
+    the second's lookup). Asserts: exactly one success, exactly one
+    409 E_409_EMAIL_TAKEN, one persisted row in a fresh verification
+    session, no unexpected exceptions, and the losing session usable
+    after rollback."""
+    engine = db.get_bind()
+    barrier = threading.Barrier(2)
+
+    original_hash = passwords.hash_password
+
+    def gated_hash(password: str) -> str:
+        barrier.wait(timeout=10)
+        return original_hash(password)
+
+    monkeypatch.setattr(passwords, "hash_password", gated_hash)
+
+    outcome: list[tuple] = []
+    errors: list[BaseException] = []
+    threads = [
+        threading.Thread(target=_register_worker, args=(engine, outcome, errors))
+        for _ in range(2)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert not any(t.is_alive() for t in threads), "a registration worker did not finish"
+
+    assert not errors, f"unexpected worker exception: {errors}"
+    assert sorted(o[0] for o in outcome) == ["conflict", "ok"], f"unexpected outcomes: {outcome}"
+
+    ok = next(o for o in outcome if o[0] == "ok")
+    conf = next(o for o in outcome if o[0] == "conflict")
+    assert ok[1] == "race@race.com"
+    assert conf[1] == 409
+    assert conf[2] == "E_409_EMAIL_TAKEN"
+    assert conf[3] == 1, "losing session must see the winner's row after rollback"
+
+    # Fresh verification session: exactly one persisted record.
+    with Session(bind=engine) as verify:
+        rows = verify.scalars(select(User).where(User.email == "race@race.com")).all()
+        assert len(rows) == 1
+
+
+def test_register_unrelated_integrity_failure_re_raises_and_rolls_back(db):
+    """An IntegrityError NOT attributable to the email unique index
+    (synthesized via a BEFORE INSERT trigger with RAISE(ABORT)) must
+    propagate unchanged — never be converted to a 409 — and the failed
+    transaction must be rolled back so the session stays usable."""
+    register(db, "cls@rel.com", "Cls", "verysecret1")
+
+    db.execute(text("CREATE TABLE _rel_control (id INTEGER PRIMARY KEY)"))
+    db.execute(
+        text(
+            """
+            CREATE TRIGGER users_fail_insert
+            BEFORE INSERT ON users
+            WHEN (SELECT 1 FROM _rel_control)
+            BEGIN
+                SELECT RAISE(ABORT, 'synthetic unrelated failure');
+            END
+            """
+        )
+    )
+    db.execute(text("INSERT INTO _rel_control (id) VALUES (1)"))
+    db.commit()
+
+    with pytest.raises(IntegrityError, match="synthetic unrelated failure"):
+        register(db, "other@rel.com", "O", "verysecret1")
+
+    # The service must have rolled the failed transaction back: this same
+    # session works again with no manual rollback (before the fix, the
+    # first write below raises PendingRollbackError).
+    db.execute(text("DELETE FROM _rel_control"))
+    db.commit()
+    db.execute(text("DROP TRIGGER users_fail_insert"))
+    db.execute(text("DROP TABLE _rel_control"))
+    db.commit()
+
+    user = register(db, "other@rel.com", "O", "verysecret1")
+    assert user.email == "other@rel.com"
+
+
+def test_register_operational_failure_re_raises_and_rolls_back(db):
+    """A non-Integrity SQLAlchemy commit failure (synthetic
+    OperationalError) must propagate unchanged — never be converted to
+    a 409 — and the failed transaction must be rolled back so the
+    session stays usable (register's ``except SQLAlchemyError``
+    branch)."""
+    real_commit = db.commit
+
+    def _boom(*args, **kwargs):
+        raise OperationalError("synthetic operational failure", {}, None)
+
+    db.commit = _boom
+    try:
+        with pytest.raises(OperationalError, match="synthetic operational failure"):
+            register(db, "op@fail.com", "B", "verysecret1")
+    finally:
+        db.commit = real_commit
+
+    # Same session, no manual rollback: the service rolled the failed
+    # transaction back first, so register now succeeds.
+    user = register(db, "op@fail.com", "B", "verysecret1")
+    assert user.email == "op@fail.com"
+
+
+def _synthetic_integrity_error(orig: BaseException) -> IntegrityError:
+    """Wrap a synthetic driver exception the way SQLAlchemy surfaces
+    real driver errors (``exc.orig``)."""
+    return IntegrityError(text("INSERT INTO users (email) VALUES ('x@y.com')"), {}, orig)
+
+
+class _SyntheticSqliteDriverError(Exception):
+    """Stands in for a driver-raised sqlite3.IntegrityError carrying the
+    verified driver attributes (sqlite_errorname/sqlite_errorcode)."""
+
+    def __init__(self, message: str, errorname: str | None, code: int | None) -> None:
+        super().__init__(message)
+        self.sqlite_errorname = errorname
+        self.sqlite_errorcode = code
+
+
+def test_integrity_classification_sqlite_synthetic():
+    """The classifier recognizes the verified SQLite signature of the
+    users.email unique violation and rejects every other shape."""
+    # Verified: driver-raised unique violation on the email index
+    assert auth._is_duplicate_email_error(
+        _synthetic_integrity_error(
+            _SyntheticSqliteDriverError(
+                "UNIQUE constraint failed: users.email", "SQLITE_CONSTRAINT_UNIQUE", 2067
+            )
+        )
+    ) is True
+
+    # NOT NULL on the same column is NOT a duplicate email
+    assert auth._is_duplicate_email_error(
+        _synthetic_integrity_error(
+            _SyntheticSqliteDriverError(
+                "NOT NULL constraint failed: users.email", "SQLITE_CONSTRAINT_NOTNULL", 1299
+            )
+        )
+    ) is False
+
+    # A unique violation on another table's index is NOT a duplicate email
+    assert auth._is_duplicate_email_error(
+        _synthetic_integrity_error(
+            _SyntheticSqliteDriverError(
+                "UNIQUE constraint failed: boards.title", "SQLITE_CONSTRAINT_UNIQUE", 2067
+            )
+        )
+    ) is False
+
+    # Trigger-aborted insert: driver attributes say CONSTRAINT_TRIGGER
+    assert auth._is_duplicate_email_error(
+        _synthetic_integrity_error(
+            _SyntheticSqliteDriverError(
+                "synthetic unrelated failure", "SQLITE_CONSTRAINT_TRIGGER", 1811
+            )
+        )
+    ) is False
+
+    # A manually constructed sqlite3.IntegrityError lacks the driver
+    # metadata (sqlite_errorname/sqlite_errorcode are None, per the
+    # in-memory probe) — unclassifiable, must NOT be treated as 409.
+    assert auth._is_duplicate_email_error(
+        _synthetic_integrity_error(sqlite3.IntegrityError("UNIQUE constraint failed: users.email"))
+    ) is False
+
+    # Misleading substring match: a UNIQUE violation on a column whose
+    # name merely CONTAINS "users.email" (e.g. users.email_verified)
+    # must NOT classify as the email unique violation — exact message
+    # match only, no substring matching.
+    assert auth._is_duplicate_email_error(
+        _synthetic_integrity_error(
+            _SyntheticSqliteDriverError(
+                "UNIQUE constraint failed: users.email_verified", "SQLITE_CONSTRAINT_UNIQUE", 2067
+            )
+        )
+    ) is False
+
+    # Composite UNIQUE violation (multi-column index) is not the
+    # users.email index violation even though the errorname/code match.
+    assert auth._is_duplicate_email_error(
+        _synthetic_integrity_error(
+            _SyntheticSqliteDriverError(
+                "UNIQUE constraint failed: board_members.board_id, board_members.user_id",
+                "SQLITE_CONSTRAINT_UNIQUE",
+                2067,
+            )
+        )
+    ) is False
+
+    # Composite UNIQUE violation that CONTAINS users.email (e.g. a
+    # hypothetical (email, x) composite): the driver message lists
+    # multiple columns, so the exact single-column signature never
+    # matches — no substring matching on "users.email".
+    assert auth._is_duplicate_email_error(
+        _synthetic_integrity_error(
+            _SyntheticSqliteDriverError(
+                "UNIQUE constraint failed: users.email, users.password_hash",
+                "SQLITE_CONSTRAINT_UNIQUE",
+                2067,
+            )
+        )
+    ) is False
+
+    # Right message but wrong driver code is not the verified signature.
+    assert auth._is_duplicate_email_error(
+        _synthetic_integrity_error(
+            _SyntheticSqliteDriverError("UNIQUE constraint failed: users.email", "SQLITE_CONSTRAINT_UNIQUE", 1555)
+        )
+    ) is False
+
+
+class _Psycopg2StyleError(Exception):
+    """psycopg2-style structured diagnostics: ``pgcode`` +
+    ``diag.constraint_name`` (libpq error diagnostics)."""
+
+    def __init__(self, message: str, pgcode: str | None, constraint: str | None) -> None:
+        super().__init__(message)
+        self.pgcode = pgcode
+        self.diag = SimpleNamespace(constraint_name=constraint, sqlstate=pgcode)
+
+
+class _Psycopg3StyleError(Exception):
+    """psycopg3-style structured diagnostics: ``sqlstate`` +
+    ``diag.constraint_name`` (no ``pgcode`` attribute)."""
+
+    def __init__(self, message: str, sqlstate: str | None, constraint: str | None) -> None:
+        super().__init__(message)
+        self.sqlstate = sqlstate
+        self.diag = SimpleNamespace(constraint_name=constraint, sqlstate=sqlstate)
+
+
+def test_integrity_classification_pg_synthetic():
+    """PostgreSQL-style diagnostics (SYNTHETIC unit tests — NOT
+    PostgreSQL integration evidence; no PG driver is installed here).
+    Structured diagnostics (SQLSTATE + constraint name) are used, never
+    message-text parsing: 23505 with the verified constraint
+    ``ix_users_email`` is a duplicate email; any other SQLSTATE,
+    different constraint, or missing diagnostic is rejected."""
+    # psycopg2 style
+    assert auth._is_duplicate_email_error(
+        _synthetic_integrity_error(
+            _Psycopg2StyleError(
+                'duplicate key value violates unique constraint "ix_users_email"',
+                "23505",
+                "ix_users_email",
+            )
+        )
+    ) is True
+    assert auth._is_duplicate_email_error(
+        _synthetic_integrity_error(
+            _Psycopg2StyleError(
+                'duplicate key value violates unique constraint "ix_refresh_tokens_token_hash"',
+                "23505",
+                "ix_refresh_tokens_token_hash",
+            )
+        )
+    ) is False
+    assert auth._is_duplicate_email_error(
+        _synthetic_integrity_error(
+            _Psycopg2StyleError(
+                'permission denied for table "users"', "23503", "ix_users_email"
+            )
+        )
+    ) is False
+    assert auth._is_duplicate_email_error(
+        _synthetic_integrity_error(
+            _Psycopg2StyleError(
+                'duplicate key value violates unique constraint "ix_users_email"',
+                "23505",
+                None,
+            )
+        )
+    ) is False
+    assert auth._is_duplicate_email_error(
+        _synthetic_integrity_error(
+            _Psycopg2StyleError("constraint violation", None, "ix_users_email")
+        )
+    ) is False
+
+    # psycopg3 style (sqlstate + diag.constraint_name, no pgcode)
+    assert auth._is_duplicate_email_error(
+        _synthetic_integrity_error(
+            _Psycopg3StyleError(
+                'duplicate key value violates unique constraint "ix_users_email"',
+                "23505",
+                "ix_users_email",
+            )
+        )
+    ) is True
+    assert auth._is_duplicate_email_error(
+        _synthetic_integrity_error(
+            _Psycopg3StyleError(
+                'duplicate key value violates unique constraint "ix_users_email"',
+                "23505",
+                None,
+            )
+        )
+    ) is False
+    assert auth._is_duplicate_email_error(
+        _synthetic_integrity_error(
+            _Psycopg3StyleError(
+                'null value in column "email" violates not-null constraint',
+                "23502",
+                "ix_users_email",
+            )
+        )
+    ) is False
+
+    # A top-level ``constraint_name`` attribute (no ``diag``) must NOT
+    # classify as a duplicate: the classifier requires
+    # ``diag.constraint_name`` only, with no top-level fallback.
+    class _TopLevelConstraintError(Exception):
+        def __init__(self, message: str, sqlstate: str | None) -> None:
+            super().__init__(message)
+            self.sqlstate = sqlstate
+            self.constraint_name = "ix_users_email"
+
+    assert auth._is_duplicate_email_error(
+        _synthetic_integrity_error(
+            _TopLevelConstraintError(
+                'duplicate key value violates unique constraint "ix_users_email"',
+                "23505",
+            )
+        )
+    ) is False
+
+
+def test_get_user_by_email_normalizes_case_and_whitespace(db):
+    """Repository lookups normalize exactly like registration does
+    (strip + lowercase): a padded, case-variant email resolves to the
+    stored identity."""
+    register(db, "Guest@Members.com", "G", "verysecret1")
+    found = boards_repo.get_user_by_email(db, "  GUEST@MEMBERS.com  ")
+    assert found is not None
+    assert found.email == "guest@members.com"
+
+
+def test_register_case_variant_duplicate_is_409(db):
+    register(db, "Case@Dup.com", "C", "verysecret1")
+    with pytest.raises(ApiError) as ei:
+        register(db, "CASE@dup.com", "C2", "verysecret1")
+    assert ei.value.status_code == 409
+    assert ei.value.code == "E_409_EMAIL_TAKEN"
+
+
+def test_verify_credentials_case_variant_login(db):
+    """Login accepts the equivalent normalized email."""
+    register(db, "Login@X.com", "L", "verysecret1")
+    user = verify_credentials(db, "  LOGIN@x.com ", "verysecret1")
+    assert user.email == "login@x.com"
+
+
+def test_plus_and_dotted_addresses_remain_distinct(db):
+    """No provider aliasing: plus-addresses and dot variations are
+    separate identities (Gmail-style collapsing must not happen)."""
+    for i, e in enumerate(
+        ["john.doe@ex.com", "johndoe@ex.com", "john+ops@ex.com", "john.doe+tag@ex.com"]
+    ):
+        register(db, e, f"N{i}", "verysecret1")
+    with Session(bind=db.get_bind()) as s:
+        emails = {u.email for u in s.scalars(select(User)).all()}
+    assert emails == {
+        "john.doe@ex.com",
+        "johndoe@ex.com",
+        "john+ops@ex.com",
+        "john.doe+tag@ex.com",
+    }
+
+
+def test_unicode_email_normalization_round_trip(db):
+    """Unicode local parts round-trip through lowercase normalization
+    without additional case folding (no provider aliasing)."""
+    register(db, "Ünïcö@ex.com", "U", "verysecret1")
+    user = verify_credentials(db, "ÜNÏCÖ@EX.com", "verysecret1")
+    assert user.email == "ünïcö@ex.com"
