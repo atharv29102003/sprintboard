@@ -27,9 +27,13 @@ _limiter = rate_limit.get_rate_limiter(Settings(RATE_LIMIT=5, RATE_WINDOW=60, _e
 
 
 def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("X-Forwarded-For")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    """Direct peer address only.
+
+    Honoring a client-supplied forwarding header here would let an attacker
+    rotate identity keys and bypass the limiter, so it is deliberately not
+    consulted. When the server has no peer (e.g. in-memory ASGI) fall back
+    to a shared bucket.
+    """
     return request.client.host if request.client else "unknown"
 
 
@@ -45,8 +49,14 @@ def login(
     settings: Settings = Depends(app_settings),
     db: Session = Depends(get_db),
 ) -> TokenPairOut:
-    if not _limiter.is_allowed(_client_ip(request)):
-        raise ApiError(429, ErrorCodes.E_429, "too many login attempts; slow down")
+    admission = _limiter.admit(_client_ip(request))
+    if not admission.allowed:
+        raise ApiError(
+            429,
+            ErrorCodes.E_429,
+            "too many login attempts; slow down",
+            headers={"Retry-After": str(admission.retry_after)},
+        )
 
     user = auth_svc.verify_credentials(db, body.email, body.password)
     pair = auth_svc.RefreshService.issue(db, settings, user)

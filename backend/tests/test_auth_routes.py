@@ -116,6 +116,12 @@ def test_login_rate_limited_429(client: TestClient, monkeypatch):
     r = client.post("/api/v1/auth/login", json={"email": "rl@x.com", "password": "longenough1"})
     assert r.status_code == 429
     assert r.json()["code"] == "E_429"
+    assert r.headers["retry-after"].isdigit()
+    assert int(r.headers["retry-after"]) >= 1
+    assert r.json() == {
+        "detail": "too many login attempts; slow down",
+        "code": "E_429",
+    }
 
 
 def test_me_requires_bearer_token(client: TestClient):
@@ -329,3 +335,69 @@ def test_unexpected_integrity_error_generic_500_and_log_inspection(app, db, capl
         "Traceback (most recent call last)",
     ):
         assert forbidden not in log_text, f"formatted log must not contain {forbidden!r}"
+
+
+def test_login_rate_limited_exact_retry_after(client: TestClient, monkeypatch):
+    import app.api.auth as auth_routes
+
+    clock = [0.0]
+    fake = rate_limit.RateLimiter(limit=2, window=100, clock=lambda: clock[0], max_buckets=100)
+    monkeypatch.setattr(auth_routes, "_limiter", fake)
+    _register(client, "retry@x.com")
+
+    clock[0] = 10.0
+    assert client.post("/api/v1/auth/login", json={"email": "retry@x.com", "password": "longenough1"}).status_code == 200
+    clock[0] = 11.0
+    assert client.post("/api/v1/auth/login", json={"email": "retry@x.com", "password": "longenough1"}).status_code == 200
+    clock[0] = 12.0
+    r = client.post("/api/v1/auth/login", json={"email": "retry@x.com", "password": "longenough1"})
+    assert r.status_code == 429
+    assert r.headers["retry-after"] == "98"
+    clock[0] = 13.0
+    r2 = client.post("/api/v1/auth/login", json={"email": "retry@x.com", "password": "longenough1"})
+    assert r2.status_code == 429
+    assert r2.headers["retry-after"] == "97"
+
+
+def test_login_rate_limited_spoofed_forwarded_headers(client: TestClient, monkeypatch):
+    import app.api.auth as auth_routes
+
+    fake = rate_limit.RateLimiter(limit=1, window=60)
+    monkeypatch.setattr(auth_routes, "_limiter", fake)
+    _register(client, "spoof@x.com")
+
+    r1 = client.post(
+        "/api/v1/auth/login",
+        json={"email": "spoof@x.com", "password": "longenough1"},
+        headers={"X-Forwarded-For": "203.0.113.9, 10.0.0.1", "X-Real-IP": "198.51.100.7"},
+    )
+    assert r1.status_code == 200
+
+    r2 = client.post(
+        "/api/v1/auth/login",
+        json={"email": "spoof@x.com", "password": "longenough1"},
+        headers={"X-Forwarded-For": "192.0.2.55", "X-Real-IP": "203.0.113.9"},
+    )
+    assert r2.status_code == 429
+    assert r2.json()["code"] == "E_429"
+
+
+def test_login_rate_limit_independent_clients(app, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import app.api.auth as auth_routes
+
+    fake = rate_limit.RateLimiter(limit=2, window=60)
+    monkeypatch.setattr(auth_routes, "_limiter", fake)
+
+    c_a = TestClient(app, raise_server_exceptions=False, client=("203.0.113.1", 1234))
+    c_b = TestClient(app, raise_server_exceptions=False, client=("203.0.113.2", 5678))
+
+    _register(c_a, "indep@x.com")
+
+    assert c_a.post("/api/v1/auth/login", json={"email": "indep@x.com", "password": "longenough1"}).status_code == 200
+    assert c_a.post("/api/v1/auth/login", json={"email": "indep@x.com", "password": "longenough1"}).status_code == 200
+    assert c_a.post("/api/v1/auth/login", json={"email": "indep@x.com", "password": "longenough1"}).status_code == 429
+
+    assert c_b.post("/api/v1/auth/login", json={"email": "indep@x.com", "password": "longenough1"}).status_code == 200
+    assert len(fake._buckets) == 2

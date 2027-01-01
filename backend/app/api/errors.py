@@ -71,12 +71,20 @@ class ApiError(Exception):
     ``ApiError(409, ErrorCodes.E_409_ALREADY_MEMBER, "already a member")``.
     """
 
-    def __init__(self, status_code: int, code: str | ErrorCodes, message: str, extra: dict[str, Any] | None = None):
+    def __init__(
+        self,
+        status_code: int,
+        code: str | ErrorCodes,
+        message: str,
+        extra: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ):
         super().__init__(message)
         self.status_code = status_code
         self.code = code.value if isinstance(code, ErrorCodes) else code
         self.message = message
         self.extra = extra or {}
+        self.headers = headers
 
     @property
     def status(self) -> int:
@@ -85,7 +93,7 @@ class ApiError(Exception):
     def to_response(self) -> JSONResponse:
         body: dict[str, Any] = {"detail": self.message, "code": self.code}
         body.update(self.extra)
-        return JSONResponse(status_code=self.status_code, content=body)
+        return JSONResponse(status_code=self.status_code, content=body, headers=self.headers)
 
 
 def api_error(status_code: int, code: str | ErrorCodes, message: str, extra: dict[str, Any] | None = None) -> JSONResponse:
