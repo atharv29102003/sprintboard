@@ -231,6 +231,46 @@ def test_malformed_json_reports_controlled_message(client: TestClient):
     assert "{not-json" not in body["errors"][0]
 
 
+def test_unexpected_chained_exception_logs_types_without_secrets(app, caplog):
+    """Phase 1D follow-up (sensitive logging remediation): an unhandled
+    exception with a chained cause whose messages embed synthetic secrets
+    must surface as the generic 500 body and must be logged with the
+    exception type names only — no secret text, no traceback, no exc_info."""
+    secret_inner = "inner_secret_marker_9x"
+    secret_outer = "outer_secret_marker_7y"
+    secret_token = "token_marker_4z"
+
+    def _boom():
+        try:
+            raise ValueError(f"driver said {secret_inner} {secret_token}")
+        except ValueError as inner:
+            raise RuntimeError(f"outer {secret_outer}") from inner
+
+    app.add_api_route("/api/v1/_probe_boom", _boom, methods=["GET"])
+    with TestClient(app, raise_server_exceptions=False) as c, caplog.at_level(logging.ERROR):
+        r = c.get("/api/v1/_probe_boom")
+    records = [
+        rec for rec in caplog.records if rec.name == "sprintboard" and rec.levelno >= logging.ERROR
+    ]
+
+    assert r.status_code == 500, r.text
+    assert r.json() == {"detail": "internal server error", "code": "E_500"}
+    for value in (secret_inner, secret_outer, secret_token):
+        assert value not in r.text, f"response body must not leak {value!r}"
+
+    assert records, "the unhandled handler must log the unexpected error"
+    messages = [rec.getMessage() for rec in records]
+    assert any("RuntimeError" in m for m in messages), messages
+    for rec in records:
+        assert not rec.exc_info
+        assert not rec.exc_text
+
+    log_text = caplog.text
+    for value in (secret_inner, secret_outer, secret_token):
+        assert value not in log_text, f"formatted log must not contain {value!r}"
+    assert "Traceback (most recent call last)" not in log_text
+
+
 def test_sensitive_markers_absent_from_captured_logs(client: TestClient, caplog):
     """Guard: synthetic markers never appear in application log records.
     (Checks containment only; values are never printed.)"""

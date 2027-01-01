@@ -13,6 +13,26 @@ from app.config import RECOGNIZED_ENVIRONMENTS, Settings, get_settings
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("sprintboard")
 
+class SanitizeExceptionFilter(logging.Filter):
+    """Idempotent filter to prevent Uvicorn from leaking exception secrets."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.exc_info or record.exc_text:
+            exc_type = record.exc_info[0] if record.exc_info else None
+            name = (
+                exc_type.__name__
+                if exc_type is not None
+                else "UnknownError"
+            )
+
+            record.msg = f"unhandled server error: {name}"
+            record.args = ()
+            record.exc_info = None
+            record.exc_text = None
+            record.stack_info = None
+
+        return True
+
 # Publicly documented values that must never sign production tokens.
 # Compared case-insensitively; includes the value shipped in
 # backend/.env.example and the key used by the public test fixtures.
@@ -117,6 +137,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings  # deps.app_settings resolves the app's Settings
     _register_exception_handlers(app)
+
+    # Remediate server-level logging leakage (Phase 1D).
+    uv_logger = logging.getLogger("uvicorn.error")
+    if not any(
+        isinstance(f, SanitizeExceptionFilter) for f in uv_logger.filters
+    ):
+        uv_logger.addFilter(SanitizeExceptionFilter())
 
     api = APIRouter(prefix="/api/v1")
 

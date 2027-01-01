@@ -192,11 +192,15 @@ def _register_exception_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(Exception)
-    async def _unhandled_handler(req: Request, exc: Exception) -> JSONResponse:
-        # Last-resort: don't leak the exception text to the client.
+    async def _unhandled_handler(_req: Request, exc: Exception) -> JSONResponse:
+        # Last-resort: log only the exception type name without sensitive text.
         import logging
 
-        logging.getLogger("sprintboard").exception("unhandled error on %s %s", req.method, req.url.path)
+        logging.getLogger("sprintboard").error(
+            "unhandled server error: %s",
+            type(exc).__name__,
+            exc_info=False,
+        )
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content={"detail": "internal server error", "code": ErrorCodes.E_500.value},

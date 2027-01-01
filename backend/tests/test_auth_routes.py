@@ -253,30 +253,16 @@ def test_login_case_variant_email(client: TestClient):
 
 
 def test_unexpected_integrity_error_generic_500_and_log_inspection(app, db, caplog):
-    """Phase 1D inspection of the EXISTING unexpected-exception path —
-    ``app/api/errors.py`` ``_unhandled_handler``, which is OUTSIDE the Phase
-    1D authorized files (report-only; a confirmed leak is recorded below,
-    not fixed here). Isolated test database + synthetic trigger marker.
+    """Phase 1D follow-up (sensitive logging remediation).
 
     An IntegrityError that is NOT the duplicate-email violation must surface
-    as the generic 500 ``E_500`` body, free of driver text and submitted
-    values. The handler's ``sprintboard`` log output is inspected for the
-    synthetic email, name, password hash, raw password and database URL.
-
-    Assertions (safe invariants, all currently hold):
-      * the response body is a generic 500 and contains none of the
-        synthetic values;
-      * at least one ``sprintboard`` ERROR record was logged;
-      * the raw password and the database URL never reach the formatted
-        log.
-
-    OUTSTANDING SECURITY FINDING (confirmed by the temporary probe,
-    recorded here; narrow fix proposed in the Phase 1D report, not
-    applied): the formatted traceback SQLAlchemy attaches to the logged
-    exception embeds the bind-parameter line ``[parameters: ...]``, so
-    the synthetic email, name and bcrypt password hash DO appear in the
-    log. Intentionally NOT asserted absent — the current behavior
-    leaks, and this authorized file must stay green."""
+    as the generic 500 ``E_500`` body — free of driver text and submitted
+    values — and the ``sprintboard`` ERROR log must NOT contain sensitive
+    exception contents: no SQLAlchemy bind-parameter line, no raw SQL, no
+    raw driver message, no submitted email/name/raw password/bcrypt hash and
+    no database URL. Safe diagnostics (static message + exception type) must
+    remain.
+    """
     marker = "synthetic log-inspection marker"
     email = "logprobe@x.com"
     name = "Probe"
@@ -321,10 +307,25 @@ def test_unexpected_integrity_error_generic_500_and_log_inspection(app, db, capl
     for value in (marker, email, name, password, db_url):
         assert value not in r.text, f"response body must not leak {value!r}"
 
-    # The unhandled handler logged the error…
+    # An ERROR-level application log was produced, carrying safe diagnostics
+    # only (static message + exception type), never an attached traceback.
     assert records, "the unhandled handler must log the unexpected error"
+    messages = [rec.getMessage() for rec in records]
+    assert any("IntegrityError" in m for m in messages), messages
+    for rec in records:
+        assert not rec.exc_info, "unhandled handler must not attach exc_info"
+        assert not rec.exc_text, "unhandled handler must not attach traceback text"
 
-    # …and the two highest-risk values never reach the formatted log.
+    # No sensitive exception contents reach the formatted log.
     log_text = caplog.text
-    assert password not in log_text, "raw password must never reach the log"
-    assert db_url not in log_text, "database URL must never reach the log"
+    for value in (email, name, password, db_url, marker):
+        assert value not in log_text, f"formatted log must not contain {value!r}"
+    for forbidden in (
+        "[parameters",
+        "INSERT INTO users",
+        "insert into users",
+        "$2b$",
+        "$2a$",
+        "Traceback (most recent call last)",
+    ):
+        assert forbidden not in log_text, f"formatted log must not contain {forbidden!r}"
