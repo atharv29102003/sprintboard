@@ -1,7 +1,7 @@
 # SprintBoard Progress
 
 ## Current Development Status
-- **Milestone**: Tasks 1–6 and backend audit Phases 1A, 1B, 1C and 1D
+- **Milestone**: Tasks 1–6 and backend audit Phases 1A, 1B, 1C, 1D and 1E
   completed, plus the Phase 1D sensitive-logging follow-up. Task 6 routes
   plus the Phase 1A/1B audit work are in commit `aa69719`
   (`feat(api): implement Task 6 routes and harden authentication`,
@@ -9,13 +9,14 @@
   `d4f422c` (2026-12-31); Phase 1D (registration concurrency + email
   normalization) is in commit `258203d` (2027-01-01); the Phase 1D
   sensitive-logging follow-up (application + Uvicorn exception-log
-  sanitization) is in commit `3a8fa85` (2027-01-01).
+  sanitization) is in commit `3a8fa85` (2027-01-01); Phase 1E
+  (rate-limiter hardening) is in commit `88b02c0` (2027-01-02).
 - **Master backend audit**: Phase 1A (refresh-token rejection policy) and
   Phase 1B (safe validation errors and 72-byte password limit) complete,
   committed with Task 6 (`aa69719`). Phase 1C (SECRET_KEY/JWT
   configuration validation) complete in `d4f422c`. Phase 1D
   (registration concurrency and email normalization) complete in
-  `258203d`. Phase 1E (rate-limiter hardening) remains pending.
+  `258203d`. Phase 1E (rate-limiter hardening) complete in `88b02c0`.
 - **Backend verification** (2027-01-01, after `258203d`)
   - 231 tests passed, zero failures (217 at the `d4f422c` baseline plus
     14 new Phase 1D tests across `tests/test_auth_service.py`,
@@ -300,7 +301,16 @@
     (commit `d4f422c`).
   - Phase 1D — Registration concurrency and email
     normalization: **COMPLETE** (commit `258203d`, 2027-01-01).
-  - Phase 1E — Rate-limiter hardening: **PENDING**.
+  - Phase 1E — Rate-limiter hardening: **COMPLETE** (commit `88b02c0`,
+    2027-01-02): thread-safe atomic `admit()` behind a lock, 10,000-bucket
+    cap with fail-closed capacity (no active-bucket eviction), OrderedDict
+    expired-bucket reclamation, per-client Retry-After from the oldest
+    surviving hit, capacity-exhaustion Retry-After from the earliest
+    whole-bucket expiry, direct-peer identity only (no X-Forwarded-For
+    trust; "unknown" fallback when no peer), optional `ApiError` header
+    support with unchanged 429 body, preserved sliding-window semantics and
+    boolean `is_allowed()` contract. 19 new regression tests;
+    255 passed, 0 failed, EXIT=0; Ruff clean; `git diff --check` clean.
 - **Phase 1D sensitive-logging follow-up (2027-01-01, commit
   `3a8fa85`):** remediated the generic-500 traceback logging in
   `app/api/errors.py` (`exc_info=False`) and added an idempotent
@@ -332,8 +342,8 @@
   production keys must be generated with the documented
   `secrets.token_urlsafe(64)` command. A development-mode warning for
   weak or placeholder keys is deferred (out of Phase 1C scope).
-- Phase 1D is complete; begin Task 7 (Card REST routes) after
-  Phase 1E completes.
+- Phase 1E is complete (commit `88b02c0`). Task 7 (Card REST routes)
+  is the next planned milestone and remains pending.
 
 ## Future roadmap (implementation plan Tasks 7–12 and CI)
 Defined in `docs/superpowers/plans/2026-12-28-sprintboard.md`; all pending:

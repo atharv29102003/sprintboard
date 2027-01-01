@@ -148,6 +148,27 @@ All notable changes to this project. The format is based on
     diagnostic passed. Ruff lint clean on five files.
   - Other library loggers, infrastructure logging and alternative
     deployment configurations remain outside verified coverage.
+- Phase 1E rate-limiter hardening (2027-01-02, commit `88b02c0`):
+  - **Thread-safe atomic admissions** under a single lock; `admit()`
+    returns an `Admission` NamedTuple (`allowed`, `retry_after`) while
+    `is_allowed()` preserves the boolean contract.
+  - **Bounded memory:** 10,000-bucket maximum; globally expired buckets
+    reclaimed via `OrderedDict` ordering by last admission; fail-closed
+    capacity enforcement without evicting active buckets.
+  - **No application-level forwarding-header trust:** client identity uses
+    the direct peer address only; "unknown" shared fallback when no peer.
+  - **HTTP Retry-After:** login 429 responses carry a real
+    `Retry-After` header; per-client value derives from the oldest
+    surviving hit, capacity-exhaustion from earliest whole-bucket expiry.
+    429 response body unchanged (`{"detail": ..., "code": "E_429"}`).
+  - **Backward-compatible errors:** `ApiError` accepts optional `headers`.
+  - **Preserved:** sliding-window boundary semantics, boolean API.
+  - **19 new regression tests; 255 total passed** (36 targeted);
+    Ruff and `git diff --check` clean.
+  - **Remaining limitations:** single-process in-memory limiter
+    (ADR-004 remains applicable); bucket exhaustion can temporarily
+    reject legitimate new clients; trusted-proxy security depends on
+    Uvicorn deployment configuration; no Redis/distributed limiting.
 - React + TypeScript frontend with dnd-kit drag-and-drop (planned)
 - Card REST routes (planned, Task 7)
 - Playwright end-to-end suite (planned)

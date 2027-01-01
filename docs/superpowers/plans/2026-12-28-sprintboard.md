@@ -10,7 +10,7 @@
 
 **Spec:** `docs/architecture.md` (all requirements F1–F8, N1–N8, ADRs 001–009 live there)
 
-## Completion Status (as of 2027-01-01, HEAD `258203d`)
+## Completion Status (as of 2027-01-02, HEAD `88b02c0`)
 
 - **Task 1 — completed** (commit `28cb799`).
 - **Task 2 — completed** (commit `2bd5f19`).
@@ -37,8 +37,14 @@
   the check-then-insert race, strict duplicate-email `IntegrityError`
   classification via driver-structured diagnostics only, centralized
   `strip().lower()` email normalization in `app/email_utils.py`; see
-  architecture.md ADR-009). Phase 1E (rate-limiter hardening) remains
-  pending and must finish before Task 7 begins.
+  architecture.md ADR-009). **Phase 1E (rate-limiter hardening) completed
+  in commit `88b02c0`** (2027-01-02: thread-safe atomic `admit()`,
+  10,000-bucket maximum with fail-closed capacity, OrderedDict expired-
+  bucket reclamation, per-client Retry-After from the oldest surviving
+  hit and capacity-exhaustion Retry-After from earliest whole-bucket
+  expiry, ASGI-provided client address only, optional `ApiError`
+  headers, preserved sliding-window semantics and boolean API; see
+  architecture.md). Task 7 (Card REST routes) remains pending.
 - **Resolved (2027-01-01, commit `3a8fa85`):** the generic-500
   handler in `app/api/errors.py` no longer logs the formatted traceback
   (`exc_info=False`), and an idempotent `logging.Filter`
