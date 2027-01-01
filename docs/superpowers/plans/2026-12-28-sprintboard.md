@@ -39,13 +39,16 @@
   `strip().lower()` email normalization in `app/email_utils.py`; see
   architecture.md ADR-009). Phase 1E (rate-limiter hardening) remains
   pending and must finish before Task 7 begins.
-- **Outstanding security finding from the Phase 1D log inspection
-  (2027-01-01, recorded in architecture.md Risks and PROGRESS.md):**
-  the generic-500 handler in `app/api/errors.py` logs unhandled
-  exception tracebacks whose SQLAlchemy `[parameters: ...]` line
-  exposes the failed INSERT's email, display name and bcrypt password
-  hash to the log (response body unaffected). Remediation is a
-  high-priority pre-deployment requirement, not part of Phase 1D.
+- **Resolved (2027-01-01, commit `3a8fa85`):** the generic-500
+  handler in `app/api/errors.py` no longer logs the formatted traceback
+  (`exc_info=False`), and an idempotent `logging.Filter`
+  (`SanitizeExceptionFilter`) on `uvicorn.error` in `app/main.py` strips
+  exception info from records. Verified by 4 server-logging regression
+  tests plus strengthened assertions in `test_auth_routes.py` and
+  `test_validation_errors.py`; full suite 236 passed, one pre-existing
+  warning. **Remaining limitation:** other library loggers,
+  infrastructure logging and alternative deployment configurations
+  remain outside verified coverage.
 
 ## Global Constraints
 

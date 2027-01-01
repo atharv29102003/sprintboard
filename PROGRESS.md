@@ -2,12 +2,14 @@
 
 ## Current Development Status
 - **Milestone**: Tasks 1–6 and backend audit Phases 1A, 1B, 1C and 1D
-  completed. Task 6 routes plus the Phase 1A/1B audit work are in commit
-  `aa69719` (`feat(api): implement Task 6 routes and harden
-  authentication`, 2026-12-31); Phase 1C (configuration startup
-  hardening) is in commit `d4f422c` (2026-12-31); Phase 1D
-  (registration concurrency + email normalization) is in commit
-  `258203d` (2027-01-01).
+  completed, plus the Phase 1D sensitive-logging follow-up. Task 6 routes
+  plus the Phase 1A/1B audit work are in commit `aa69719`
+  (`feat(api): implement Task 6 routes and harden authentication`,
+  2026-12-31); Phase 1C (configuration startup hardening) is in commit
+  `d4f422c` (2026-12-31); Phase 1D (registration concurrency + email
+  normalization) is in commit `258203d` (2027-01-01); the Phase 1D
+  sensitive-logging follow-up (application + Uvicorn exception-log
+  sanitization) is in commit `3a8fa85` (2027-01-01).
 - **Master backend audit**: Phase 1A (refresh-token rejection policy) and
   Phase 1B (safe validation errors and 72-byte password limit) complete,
   committed with Task 6 (`aa69719`). Phase 1C (SECRET_KEY/JWT
@@ -110,19 +112,16 @@
     (1 warning = pre-existing `StarletteDeprecationWarning`);
     `ruff check` on the six authorized files EXIT=0; `git diff
     --check` EXIT=0.
-- **Outstanding security finding (Phase 1D log inspection, 2027-01-01):**
-  the generic-500 path in `app/api/errors.py` `_unhandled_handler` logs
-  the full unhandled exception via `logging.exception`; the formatted
-  traceback embeds SQLAlchemy's `[parameters: ...]` bind line, so the
-  **email, display name and bcrypt password hash of the failed INSERT
-  reach the log** (raw password and database URL do not; the HTTP
-  response body stays clean). Confirmed empirically with an isolated
-  test database + synthetic trigger. `app/api/errors.py` is outside the
-  Phase 1D authorized files, so this is recorded, not fixed: a narrow
-  log-redaction change (e.g. a `logging.Filter` on the `sprintboard`
-  logger stripping SQLAlchemy `[parameters: ...]` sections) is the
-  proposed remediation — **high-priority, pre-deployment requirement,
-  not completed in Phase 1D**.
+- **Phase 1D sensitive-logging follow-up (2027-01-01, commit
+  `3a8fa85`):** remediated the generic-500 traceback logging in
+  `app/api/errors.py` (`exc_info=False`) and added an idempotent
+  `logging.Filter` (`SanitizeExceptionFilter`) on `uvicorn.error` in
+  `app/main.py`. Verified by 4 server-logging regression tests plus
+  strengthened assertions in `test_auth_routes.py` and
+  `test_validation_errors.py`; full suite 236 passed, one pre-existing
+  warning; Ruff clean. Other library loggers, infrastructure logging
+  and alternative deployment configurations remain outside verified
+  coverage.
 - **Master backend audit, Phase 1B (safe 422 validation errors + 72-byte
   password limit) — COMPLETE (2026-12-30):**
   - **1B.1 Safe validation errors** (`app/api/errors.py`): the 422
@@ -302,15 +301,16 @@
   - Phase 1D — Registration concurrency and email
     normalization: **COMPLETE** (commit `258203d`, 2027-01-01).
   - Phase 1E — Rate-limiter hardening: **PENDING**.
-- **Outstanding security finding (Phase 1D log inspection, 2027-01-01):**
-  the generic-500 unhandled-exception handler in `app/api/errors.py`
-  logs a formatted traceback that embeds SQLAlchemy's `[parameters: ...]`
-  bind line, exposing the email, display name and bcrypt password hash of
-  a failed INSERT to the log. Raw password and database URL are not
-  exposed, and the HTTP body stays clean. Remediation (log redaction in
-  `app/api/errors.py`) is a **high-priority pre-deployment requirement,
-  NOT completed in Phase 1D** — it was out of the Phase 1D authorized
-  file set and is tracked here as an open item.
+- **Phase 1D sensitive-logging follow-up (2027-01-01, commit
+  `3a8fa85`):** remediated the generic-500 traceback logging in
+  `app/api/errors.py` (`exc_info=False`) and added an idempotent
+  `logging.Filter` (`SanitizeExceptionFilter`) on `uvicorn.error` in
+  `app/main.py`. Verified by 4 server-logging regression tests plus
+  strengthened assertions in `test_auth_routes.py` and
+  `test_validation_errors.py`; full suite 236 passed, one pre-existing
+  warning; Ruff clean. Other library loggers, infrastructure logging
+  and alternative deployment configurations remain outside verified
+  coverage.
 - Phase 1D (commit `258203d`): the `users.email` unique index is the
   authoritative guard against the concurrent check-then-insert race; the
   service converts ONLY a strictly-classified duplicate-email

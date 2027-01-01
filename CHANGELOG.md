@@ -132,14 +132,22 @@ All notable changes to this project. The format is based on
   - **PostgreSQL coverage is synthetic unit tests only** — no PG driver
     is installed, so PostgreSQL duplicate-email behavior remains
     unverified against a real database.
-  - **Outstanding security finding (pre-deployment requirement, NOT
+  - **Historical security finding (since resolved; NOT
     completed in Phase 1D):** the generic-500 handler in
     `app/api/errors.py` logs unhandled exceptions with a formatted
     traceback whose SQLAlchemy `[parameters: ...]` line exposes the
     request's email, display name and bcrypt password hash to the log
     (response body stays clean; raw password and database URL are not
     exposed). Remediation (log redaction) was out of the Phase 1D
-    authorized file set and must be addressed before deployment.
+    authorized file set and was subsequently remediated in commit
+    `3a8fa85` (2027-01-01).
+- Phase 1D sensitive-logging follow-up (2027-01-01, commit `3a8fa85`):
+  - Sanitized application and Uvicorn exception logging.
+  - Full suite: 236 passed, one pre-existing warning.
+  - Four server regression tests and a separate default-Uvicorn
+    diagnostic passed. Ruff lint clean on five files.
+  - Other library loggers, infrastructure logging and alternative
+    deployment configurations remain outside verified coverage.
 - React + TypeScript frontend with dnd-kit drag-and-drop (planned)
 - Card REST routes (planned, Task 7)
 - Playwright end-to-end suite (planned)
